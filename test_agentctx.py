@@ -389,8 +389,12 @@ def run(m, *args, home=None):
     os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(m["prof"]), str(h / ".agentctx")
     A.HOME = h
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        rc = A.main(list(args))
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        try:
+            rc = A.main(list(args))
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else 1
+            print(e.code if isinstance(e.code, str) else "", file=buf)
     return rc, buf.getvalue()
 def snapshot():
     return {p.relative_to(pj).as_posix(): p.read_bytes() for p in [pj / "AGENTS.md", *(pj / A.PROJ_MEM).rglob("*.md")]}
@@ -400,7 +404,7 @@ agp, pdir = pj / "AGENTS.md", pj / A.PROJ_MEM / "teams/acme/projects/app"
 
 # 1. self-hashing block with source + format, memory copies stamped with their origin, old block upgraded
 rc, out = run(alice, "sync"); assert rc == 0, out
-sid = (alice["repo"] / A.SOURCE_FILE).read_text().strip()
+sid = A.read_config(alice["repo"])["source"]
 info = A.block_info(agp.read_text(encoding="utf-8"))
 assert info["source"] == sid and info["format"] == A.FORMAT and info["hash"] == A.sha(info["body"]), "block carries source/format/hash"
 assert f"origin: {sid}" in (pdir / "a1.md").read_text(), "memory copy stamped with its origin"
@@ -413,7 +417,7 @@ before = snapshot()
 rc, out = run(bob, "sync"); assert rc == 1 and "OWNER" in out, out
 assert snapshot() == before, "refused project untouched (block and memories)"
 rc, out = run(bob, "sync", "--takeover"); assert rc == 0, out
-bsid = (bob["repo"] / A.SOURCE_FILE).read_text().strip()
+bsid = A.read_config(bob["repo"])["source"]
 assert bsid != sid and A.block_info(agp.read_text(encoding="utf-8"))["source"] == bsid
 assert (pdir / "a1.md").exists(), "takeover does not delete the previous owner's memories"
 rc, out = run(alice, "sync"); assert rc == 1 and "OWNER" in out
@@ -477,6 +481,23 @@ rc, out = run(alice, "sync"); assert rc == 0
 files = [agp, pj / ".agentctx/viz.html", *pdir.glob("*.md")]
 b1 = [f.read_bytes() for f in files]
 rc, out = run(alice, "sync"); assert rc == 0 and [f.read_bytes() for f in files] == b1, "sync is idempotent byte for byte"
+
+# 10. data-repo schema: an old repo stays schema 1 until `migrate`; a newer one is refused; an empty one is current
+cfg = A.read_config(alice["repo"])
+assert cfg["schema"] == 1 and cfg["source"] == sid, "existing repo without agentctx.toml starts at schema 1, source kept"
+rc, out = run(alice, "sync"); assert rc == 0 and "schema 1" in out and "agentctx migrate" in out, out
+rc, out = run(alice, "lint"); assert "WARN   repo dữ liệu dùng schema 1" in out, out
+rc, out = run(alice, "migrate", "--dry-run"); assert rc == 0 and A.read_config(alice["repo"])["schema"] == 1, "dry-run writes nothing"
+rc, out = run(alice, "migrate"); assert rc == 0 and A.read_config(alice["repo"]) == {"schema": A.SCHEMA, "source": sid}, out
+rc, out = run(alice, "sync"); assert rc == 0 and "schema" not in out, "no warning once migrated"
+assert run(alice, "migrate")[1].startswith(f"schema {A.SCHEMA}: không cần migrate")
+(tmp / "fresh").mkdir()
+assert A.data_schema(tmp / "fresh") == A.SCHEMA, "a repo with no layers yet is current"
+before = snapshot()
+A.write_config(bob["repo"], {"schema": A.SCHEMA + 1, "source": bsid})
+rc, out = run(bob, "sync", "--takeover"); assert rc == 1 and f"schema {A.SCHEMA + 1}" in out and snapshot() == before, "newer schema refused, nothing written"
+rc, out = run(bob, "migrate"); assert rc == 1 or "cập nhật agentctx" in out
+A.write_config(bob["repo"], {"schema": A.SCHEMA, "source": bsid})
 
 os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(tmp / "profile.toml"), str(tmp / "home/.agentctx")
 A.HOME = tmp / "home"

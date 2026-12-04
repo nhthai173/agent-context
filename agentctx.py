@@ -14,7 +14,9 @@ BEGIN_NOTE = "(sinh bởi agentctx, github.com/nhthai173/agent-context; đừng 
 END = "<!-- agentctx:end -->"
 BLOCK_RE = re.compile(re.escape(BEGIN_TAG) + r"[^\n]*-->.*?" + re.escape(END), re.S)
 FORMAT = 1  # đổi khi hình dạng file sinh ra đổi; tool cũ không ghi đè block có format cao hơn
-SOURCE_FILE = ".agentctx-source"  # trong repo dữ liệu: id ngẫu nhiên của nguồn, commit để mọi máy của bạn dùng chung
+CONFIG_FILE = "agentctx.toml"  # trong repo dữ liệu: schema + source (id ngẫu nhiên của nguồn); commit để mọi máy của bạn dùng chung
+SCHEMA = 2      # cấu trúc repo dữ liệu (layer, field frontmatter, project.toml); xem README "Phiên bản"
+MIN_SCHEMA = 1  # cũ hơn thì tool này không đọc được (schema 1 = repo chưa có agentctx.toml)
 MARK = ".agentctx"
 PROJ_MEM = Path(".agentctx/memories")  # committed copy of memories inside a project repo
 SECRET_RE = re.compile(
@@ -165,20 +167,50 @@ def load_profile():
 
 # ---------- projects: identity = git remote, owner = folder it sits under ----------
 
+def read_config(repo):
+    f = repo / CONFIG_FILE
+    return tomllib.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+def write_config(repo, cfg):
+    order = sorted(cfg, key=lambda k: (k != "schema", k))  # schema đứng đầu
+    (repo / CONFIG_FILE).write_text("".join(f"{k} = {json.dumps(cfg[k])}\n" for k in order), encoding="utf-8", newline="\n")
+
+
+def data_schema(repo):
+    """Schema of the data repo. No agentctx.toml: an existing repo is schema 1 (it predates the file), an empty one is current."""
+    cfg = read_config(repo)
+    if "schema" in cfg:
+        return int(cfg["schema"])
+    return 1 if (repo / "layers").exists() else SCHEMA
+
+
+def schema_problem(repo):
+    """ERROR when the tool cannot read the data repo, WARN when it can but a migration is pending, else None."""
+    s = data_schema(repo)
+    if s > SCHEMA:
+        return f"ERROR  repo dữ liệu dùng schema {s}, tool này chỉ hiểu tới {SCHEMA}: cập nhật agentctx"
+    if s < MIN_SCHEMA:
+        return f"ERROR  repo dữ liệu dùng schema {s}, tool này chỉ đọc được từ {MIN_SCHEMA}: dùng bản agentctx cũ hơn để migrate"
+    if s < SCHEMA:
+        return f"WARN   repo dữ liệu dùng schema {s}, tool dùng {SCHEMA}: chạy `agentctx migrate` (xem MIGRATION.md)"
+
+
 def source_id(prof, create=False):
     """Opaque id of the data repo that writes generated files. Random (not a hash of the repo URL, which a
-    guesser could confirm) and stored in the repo so all your machines share it. create=False never writes."""
+    guesser could confirm) and stored in agentctx.toml so all your machines share it. create=False never writes."""
     if prof.get("source"):
         return str(prof["source"])
-    f = prof["repo"] / SOURCE_FILE
-    if f.exists():
-        return f.read_text(encoding="utf-8").strip()
+    cfg = read_config(prof["repo"])
+    if cfg.get("source"):
+        return str(cfg["source"])
     if not create:
         return "pending"
-    sid = uuid.uuid4().hex[:12]
-    f.write_text(sid + "\n", encoding="utf-8", newline="\n")
-    print(f"note   tạo {f}: commit file này vào repo dữ liệu để các máy khác của bạn dùng cùng nguồn")
-    return sid
+    cfg["source"] = uuid.uuid4().hex[:12]
+    cfg.setdefault("schema", data_schema(prof["repo"]))  # an old repo stays schema 1 until `migrate`
+    write_config(prof["repo"], cfg)
+    print(f"note   tạo {prof['repo'] / CONFIG_FILE}: commit file này vào repo dữ liệu để các máy khác của bạn dùng cùng nguồn")
+    return cfg["source"]
 
 
 def git(path, *args):
@@ -534,11 +566,14 @@ def has_block(path):
 def cmd_sync(a):
     prof, state = load_profile(), load_state()
     repo = prof["repo"]
-    errs = [i for i in lint_issues(repo) if i.startswith("ERROR")]
+    sp = schema_problem(repo)
+    errs = [i for i in [sp, *lint_issues(repo)] if i and i.startswith("ERROR")]
     if errs:
-        print("\n".join(errs) + "\nsync dừng vì lint lỗi", file=sys.stderr)
+        print("\n".join(errs) + "\nsync dừng vì lint/schema lỗi", file=sys.stderr)
         return 1
     log = print if not a.dry_run else lambda m: print("[dry] " + m)
+    if sp:
+        log(sp)
     if w := machine_warning(prof):
         log(w)
     rendered = Path(os.environ.get("AGENTCTX_HOME", HOME / ".agentctx")) / "rendered/memories"
@@ -692,6 +727,7 @@ def cmd_lint(a):
     prof = load_profile()
     issues = [i for r in dict.fromkeys([prof["repo"], *SHARED]) for i in lint_issues(r)] + size_issues(prof["repo"])
     issues += [w] if (w := machine_warning(prof)) else []
+    issues += [w] if (w := schema_problem(prof["repo"])) else []
     print("\n".join(issues) or "lint ok")
     return any(i.startswith("ERROR") for i in issues)
 
@@ -720,6 +756,8 @@ def cmd_status(a):
             print(f"stale   {path} (repo đã đổi, cần sync)")
         else:
             print(f"ok      {path}")
+    if sp := schema_problem(repo):
+        print(sp)
     inbox = list((repo / "inbox").glob("*.md"))
     print(f"inbox: {len(inbox)} memory chờ duyệt")
     for s, src in claudeai_custom_skills():
@@ -1078,6 +1116,34 @@ def claudeai_custom_skills():
             yield s, src
 
 
+def migrate_1_to_2(repo, dry, log):
+    """schema 2 adds the machine layer, `network:`, `origin` and agentctx.toml. Nothing existing is rewritten: lint
+    lists what should change (machine/path wording, untagged IPs)."""
+    log("schema 1 -> 2: thêm layer máy (users/<u>/machines/<m>), field network:, origin; không sửa nội dung có sẵn. "
+        "Chạy `agentctx lint` để xem chỗ cần chỉnh.")
+
+
+MIGRATIONS = {1: migrate_1_to_2}  # N: bước từ schema N lên N+1
+
+
+def cmd_migrate(a):
+    repo = load_profile()["repo"]
+    s0 = s = data_schema(repo)
+    if s > SCHEMA:
+        sys.exit(f"repo dữ liệu dùng schema {s}, tool này chỉ hiểu tới {SCHEMA}: cập nhật agentctx")
+    log = print if not a.dry_run else lambda m: print("[dry] " + m)
+    while s < SCHEMA:
+        MIGRATIONS[s](repo, a.dry_run, log)
+        s += 1
+    if s0 == SCHEMA:
+        print(f"schema {SCHEMA}: không cần migrate")
+        return 0
+    if not a.dry_run:
+        write_config(repo, {**read_config(repo), "schema": SCHEMA})
+    log(f"schema {s0} -> {SCHEMA}; commit {CONFIG_FILE} vào repo dữ liệu")
+    return 0
+
+
 def cmd_import(a):
     """Pull memories that nobody stamped (added by hand or by a teammate's PR) from a project repo's
     .agentctx/memories into the inbox; review/approve them into your data repo, the next sync stamps them."""
@@ -1289,6 +1355,9 @@ def main(argv=None):
         if name == "approve":
             x.add_argument("--to")
     rv.set_defaults(fn=cmd_review)
+    mg = sub.add_parser("migrate", help="nâng repo dữ liệu lên schema hiện tại của tool")
+    mg.add_argument("--dry-run", action="store_true")
+    mg.set_defaults(fn=cmd_migrate)
     im = sub.add_parser("import", help="kéo memory không có origin từ .agentctx/memories của một repo project vào inbox")
     im.add_argument("path", nargs="?", default=".")
     im.set_defaults(fn=cmd_import)

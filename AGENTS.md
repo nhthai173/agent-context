@@ -5,6 +5,7 @@ Cách dùng: [README.md](README.md). Mô hình chia sẻ (đọc mục "Mục đ
 - Repo này (công khai) là công cụ + `layers/global`. Memories, layer user/team và đăng ký project nằm ở **repo dữ liệu riêng của từng người**, không dùng chung giữa các người.
 - Đồng nghiệp nhận nội dung team qua file sinh ra **commit trong repo project** (`AGENTS.md`, `.agentctx/memories/`), không qua repo dữ liệu và không cần cài `agentctx`.
 - Mỗi project có một nguồn (người duy trì). Block ghi `source`/`format`/`hash`; memory sinh ra mang `origin`. `sync` từ chối block của nguồn khác (`OWNER`, `--takeover` để nhận quyền), chỉ xoá/ghi lại file có origin của mình, giữ file không origin hoặc của nguồn khác (nhãn `[nguồn khác]`), và `import <path>` đưa file không origin vào inbox. Nội dung của hai nguồn không tự gộp.
+- Ba loại phiên bản khác nhau (README "Phiên bản"): schema repo dữ liệu (`agentctx.toml`, `agentctx migrate`), format file sinh ra (`format=` trong block), phiên bản tool. Đừng nhầm.
 - Layer máy (`users/<u>/machines/<m>`) và layer user không bao giờ vào repo project.
 - Chưa chắc người dùng dùng mô hình nào (repo dữ liệu chung hay riêng, ai là người duy trì): hỏi, đừng đoán.
 

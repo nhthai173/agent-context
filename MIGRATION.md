@@ -24,9 +24,10 @@ Lint chạy trên repo dữ liệu của bạn. Memory cũ có "this Mac" hay đ
    networks = ["home", "office"]       # mạng máy này hay ở, chỉ để hiện trong "Máy hiện tại"
    ```
 3. Xem lint nói gì: `uv run agentctx.py lint`. Sửa các dòng `ERROR` theo bảng dưới. Dòng `WARN` thì nên sửa nhưng không chặn.
-4. Xem trước: `uv run agentctx.py sync --dry-run`. Sẽ thấy `write` cho file user-level và cho `AGENTS.md` của từng project đã đăng ký (mục "Môi trường" mới).
-5. `uv run agentctx.py sync`. Lần đầu sync tạo file `.agentctx-source` trong repo dữ liệu của bạn: **commit file này** để các máy khác của bạn dùng cùng nguồn.
-6. Commit các file sinh ra trong repo project như mọi lần. Lần này diff lớn hơn thường lệ, một lần duy nhất: dòng đầu của block đổi (thêm `format`, `source`, `hash`) và mỗi file trong `.agentctx/memories/` có thêm dòng `origin:`.
+4. `uv run agentctx.py migrate` để nâng repo dữ liệu lên schema 2 (xem README mục "Phiên bản"). Lệnh không sửa nội dung có sẵn, chỉ ghi `agentctx.toml`. Chạy `migrate --dry-run` trước nếu muốn xem.
+5. Xem trước: `uv run agentctx.py sync --dry-run`. Sẽ thấy `write` cho file user-level và cho `AGENTS.md` của từng project đã đăng ký (mục "Môi trường" mới).
+6. `uv run agentctx.py sync`. Lần đầu sync cũng ghi `source` (id ngẫu nhiên của nguồn) vào `agentctx.toml`. **Commit `agentctx.toml`** vào repo dữ liệu để các máy khác của bạn dùng cùng nguồn.
+7. Commit các file sinh ra trong repo project như mọi lần. Lần này diff lớn hơn thường lệ, một lần duy nhất: dòng đầu của block đổi (thêm `format`, `source`, `hash`) và mỗi file trong `.agentctx/memories/` có thêm dòng `origin:`.
 
 ### Nhiều người cùng sync một project
 

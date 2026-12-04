@@ -20,7 +20,7 @@ Kho instructions / skills / memories dùng chung cho Claude Code và Codex. Scri
 - **Repo project**: `AGENTS.md` (block sinh ra), `CLAUDE.md` (`@AGENTS.md`), `.agentctx/memories/`, `.claude/skills`. Instructions và memories của layer team (owner của project) và layer project đi vào đây; `.claude/skills` chỉ nhận skill của layer project. Layer global, user và máy thì không (trừ quy tắc "Môi trường", là văn bản chung do tool chèn). Các file này **được commit**.
 - **Đồng nghiệp** nhận instructions và memories của team qua repo project bằng git, không cần cài `agentctx`. Skill của layer team không vào repo project: chỉ người chạy `agentctx` có `teams = [...]` trong profile mới có chúng ở `~/.claude/skills`; Codex không nhận skill project. Người cài `agentctx` còn có global và layer của chính họ.
 
-**Giả định quan trọng: mỗi project có một nguồn sự thật (một người duy trì).** Block trong `AGENTS.md` và `.agentctx/memories/` là file sinh ra từ repo dữ liệu của *người chạy sync*. Mỗi repo dữ liệu có một id nguồn ngẫu nhiên trong file `.agentctx-source` (sync tạo lần đầu; **commit file này** để mọi máy của bạn dùng chung một nguồn). Block ghi `format`, `source` và `hash` của chính nó, và `sync` làm theo các quy tắc sau:
+**Giả định quan trọng: mỗi project có một nguồn sự thật (một người duy trì).** Block trong `AGENTS.md` và `.agentctx/memories/` là file sinh ra từ repo dữ liệu của *người chạy sync*. Mỗi repo dữ liệu có một id nguồn ngẫu nhiên trong file `agentctx.toml` (sync tạo lần đầu; **commit file này** để mọi máy của bạn dùng chung một nguồn). Block ghi `format`, `source` và `hash` của chính nó, và `sync` làm theo các quy tắc sau:
 
 - **Chủ block**: block do nguồn khác ghi bị từ chối (`OWNER`) và project được giữ nguyên, kể cả memories và skills. Người duy trì mới chạy `sync --takeover`.
 - **DRIFT tự kiểm**: block bị coi là sửa tay khi nội dung không khớp hash của chính nó. Không còn phụ thuộc máy hay người ghi, nên bạn dùng hai máy (Mac và Windows) cùng sync một project không bị báo nhầm. Kiểm tra này chạy trước mọi thao tác ghi: project đang `DRIFT` thì memories và skills của nó cũng không bị đụng.
@@ -30,6 +30,21 @@ Kho instructions / skills / memories dùng chung cho Claude Code và Codex. Scri
 - **Format**: block có `format` cao hơn tool đang chạy hiểu thì không bị ghi đè (`FORMAT`, hãy cập nhật tool). Cùng `format` thì sinh ra cùng byte, không có ngày giờ, nên mỗi lần sync lại không tạo diff.
 
 Vẫn **không** có gộp nội dung: hai nguồn cùng ghi một memory thì giữ bản của nguồn đầu tiên. `shared` trong profile chỉ cho thêm instructions và skill chỉ đọc, memories không dùng chung qua `shared`.
+
+## Phiên bản: ba thứ khác nhau
+
+| Thứ | Nằm ở đâu | Cho biết gì | Khi nào đổi |
+| --- | --- | --- | --- |
+| **Schema** | `agentctx.toml` trong repo dữ liệu (`schema = N`) | Cấu trúc repo dữ liệu: layer, field frontmatter (`network`, `review_by`, `origin`...), `project.toml` | Khi cách tổ chức repo dữ liệu đổi |
+| **Format** | Dòng đầu của block sinh ra (`format=N`) | Hình dạng file sinh ra trong repo project (block, `.agentctx/memories`) | Khi file sinh ra đổi hình dạng |
+| **Phiên bản tool** | Chưa có (dự kiến `VERSION` trong `agentctx.py`) | Mã `agentctx.py` đang chạy | Mỗi lần phát hành |
+
+Schema hiện tại là **2** (schema 1: repo dữ liệu chưa có `agentctx.toml`; schema 2 thêm layer máy, `network:`, `origin`). Quy tắc:
+
+- Repo dữ liệu có schema **mới hơn** tool hiểu: `sync` từ chối và nhắc cập nhật tool. Không ghi gì.
+- Schema **cũ hơn**: `sync`, `lint`, `status` cảnh báo; chạy `agentctx migrate` để nâng (có `--dry-run`). Migrate không sửa nội dung có sẵn của bạn: nó chạy từng bước từ schema hiện tại lên schema của tool rồi ghi `schema` mới vào `agentctx.toml`. `lint` cho biết chỗ nên chỉnh.
+- Repo dữ liệu mới, chưa có thư mục `layers/`, bắt đầu ở schema hiện tại. Repo đã có `layers/` mà chưa có `agentctx.toml` được coi là schema 1.
+- Một file sinh ra có `format` cao hơn tool hiểu thì không bị ghi đè (`FORMAT`).
 
 ## Hai repo: công cụ (repo này) và dữ liệu của bạn
 
@@ -81,6 +96,7 @@ uv run ~/code/agent-context/agentctx.py sync
 | `harvest` | Copy memory native của Claude (`~/.claude/projects/*/memory/*.md`) chưa có trong repo vào `inbox/` |
 | `review` | Liệt kê inbox kèm scope gợi ý (`⚠ scope?` khi lệch với `proposed_layer`) |
 | `review approve <slug>... [--to L]` / `review reject <slug>...` (hoặc `--all`) | Duyệt (chuyển sang `layers/<L>/memories/`, `--all` theo `proposed_layer`) hoặc xoá; slug bị reject ghi vào `inbox/.rejected` để `harvest` không kéo lại |
+| `migrate [--dry-run]` | Nâng repo dữ liệu lên schema hiện tại của tool |
 | `import [path]` | Kéo memory không có `origin` trong `.agentctx/memories/` của một repo project (đồng nghiệp thêm tay) vào `inbox/` |
 | `import-claudeai [--to L]` | Copy skill `custom` từ `~/.claude/skills/synced/` vào repo (mặc định `users/<user>`) |
 | `mcp list [--agent X] [--project P] [--json]` | Liệt kê MCP server (env/header/token che thành `***`) |
