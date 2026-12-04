@@ -126,6 +126,7 @@ def dir_hash(d):
 # ---------- profile / layers ----------
 
 SHARED = []  # filled by load_profile; searched before the main repo so the main repo wins on same name
+ENV_STRICT = [True]  # profile `strict_env = false` turns env lint errors into warnings (migration period)
 
 
 def layer_dirs(repo, layer, kind):
@@ -147,6 +148,7 @@ def load_profile():
     prof.setdefault("user", os.environ.get("USER", "me"))
     prof.setdefault("machine", re.sub(r"[^a-z0-9._-]+", "-", socket.gethostname().split(".")[0].lower()))
     prof.setdefault("networks", [])  # tên các mạng máy này hay ở (home, nhatviet-office...), chỉ để hiện trong header
+    ENV_STRICT[0] = prof.setdefault("strict_env", True)  # false = lỗi máy/đường dẫn của lint chỉ cảnh báo, sync không dừng
     prof.setdefault("write_user_level", True)  # false = chỉ đọc, không ghi vào ~/.claude, ~/.codex
     # User-level files get only global + me; team instructions/memories go into the team's repos.
     # The machine layer comes last (narrowest wins) and only ever lands in user-level files, never in project files.
@@ -489,7 +491,7 @@ def env_issues(text, meta, zone):
     """[(severity, message)] for text that names a machine or network without saying which."""
     if zone == "machine":
         return []
-    sev = "ERROR" if zone == "shared" else "WARN"
+    sev = "ERROR" if zone == "shared" and ENV_STRICT[0] else "WARN"
     where = "chuyển sang layers/users/<u>/machines/<máy>/ hoặc viết rõ tên máy" if zone == "shared" else "ghi rõ tên máy"
     out = []
     if m := DEICTIC_RE.search(text):

@@ -336,6 +336,18 @@ assert "WARN   machine 'mbp'" in b.getvalue() and "yyy, zzz" in b.getvalue(), "w
 assert A.suggest_scope({"type": "project"}, "this Mac runs it", A.load_profile()) == "users/me/machines/mbp"
 assert A.suggest_scope({"type": "project"}, "see /Users/me/x", A.load_profile()) != "users/me/machines/mbp", "a stray path alone does not hide a memory from the team"
 
+# strict_env = false: env violations in shared layers are warnings, sync keeps working
+w("layers/teams/t/memories/loose.md", "---\nname: loose\ndescription: d\ntype: project\n---\nrun on this Mac")
+assert A.main(["sync"]) == 1, "strict (default): shared 'this Mac' stops sync"
+prof_text = (tmp / "profile.toml").read_text()
+(tmp / "profile.toml").write_text(prof_text + "strict_env = false\n")
+out = lint_text().replace("\\", "/")
+assert "WARN   layers" in out and "loose.md: 'this Mac'" in out and "ERROR" not in out, "non-strict: warning only"
+assert A.main(["sync"]) == 0
+(tmp / "profile.toml").write_text(prof_text)
+(repo / "layers/teams/t/memories/loose.md").unlink()
+assert A.main(["sync"]) == 0
+
 # log mỗi lệnh gọi: ghi dòng JSON, không lộ nội dung text
 A.main(["lint"])
 logf = tmp / "home/.agentctx/log.jsonl"

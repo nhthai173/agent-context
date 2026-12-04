@@ -33,6 +33,7 @@ uv run ~/code/agent-context/agentctx.py sync
    write_user_level = true       # false = sync chỉ đọc, không ghi ~/.claude/CLAUDE.md hay ~/.codex/AGENTS.md
    machine = "me-laptop"         # tên máy này (mặc định: hostname); chọn layer users/<user>/machines/<machine>/
    networks = ["home", "acme-office"]   # mạng máy này hay ở, chỉ hiện trong mục "Máy hiện tại"
+   # strict_env = false           # tạm thời: lỗi máy/đường dẫn của lint chỉ cảnh báo (xem MIGRATION.md)
    ```
 2. Đăng ký project (nhận diện bằng git remote, mọi clone/worktree đều khớp):
    `uv run agentctx.py project add ~/Desktop/acme/app --owner teams/acme`
@@ -61,6 +62,8 @@ Test: `uv run test_agentctx.py`. Chưa làm: xác minh path skills Codex, chạy
 Hook PreCompact nhắc agent chạy `remember` trước khi context bị nén: `layers/global/hooks/precompact-propose-memory.json` có snippet, merge key `PreCompact` vào `~/.claude/settings.json` `hooks`. `sync` không tự áp (hook chưa phải loại nội dung của layer).
 
 ## Máy và mạng
+
+Đang cập nhật từ bản cũ? Xem [MIGRATION.md](MIGRATION.md).
 
 Layer chia theo *ai/cái gì* (global, team, user, project). Trục thứ hai là *môi trường chạy*: máy nào, mạng nào. Có ba cơ chế:
 
