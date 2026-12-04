@@ -14,6 +14,8 @@ BEGIN_NOTE = "(sinh bởi agentctx, github.com/nhthai173/agent-context; đừng 
 END = "<!-- agentctx:end -->"
 BLOCK_RE = re.compile(re.escape(BEGIN_TAG) + r"[^\n]*-->.*?" + re.escape(END), re.S)
 FORMAT = 1  # đổi khi hình dạng file sinh ra đổi; tool cũ không ghi đè block có format cao hơn
+VERSION = "0.2.0"  # semver; trước 1.0, tăng minor = có thay đổi gây gián đoạn. Mục đầu của CHANGELOG.md khớp số này
+UPDATE_TTL = 24 * 3600  # kiểm tra bản mới tối đa một lần một ngày
 CONFIG_FILE = "agentctx.toml"  # trong repo dữ liệu: schema + source (id ngẫu nhiên của nguồn); commit để mọi máy của bạn dùng chung
 SCHEMA = 2      # cấu trúc repo dữ liệu (layer, field frontmatter, project.toml); xem README "Phiên bản"
 MIN_SCHEMA = 1  # cũ hơn thì tool này không đọc được (schema 1 = repo chưa có agentctx.toml)
@@ -166,6 +168,89 @@ def load_profile():
     return prof
 
 # ---------- projects: identity = git remote, owner = folder it sits under ----------
+
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v.split("-")[0])[:3])
+
+
+def breaking(cur, new):
+    """Before 1.0 a minor bump is breaking; from 1.0 a major bump is."""
+    c, n = vtuple(cur), vtuple(new)
+    return n[0] > c[0] or (n[0] == c[0] == 0 and n[1] > c[1])
+
+
+def latest_tag():
+    """Newest vX.Y.Z tag on the tool repo's origin, or None (offline, no origin, no tags). Never prompts, 3s limit."""
+    url = git(REPO, "remote", "get-url", "origin")
+    if not url:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(REPO), "ls-remote", "--tags", "--refs", url], capture_output=True, text=True,
+                           timeout=3, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    tags = re.findall(r"refs/tags/v(\d+\.\d+\.\d+)\s*$", r.stdout, re.M) if r.returncode == 0 else []
+    return max(tags, key=vtuple) if tags else None
+
+
+def update_notice(prof, state):
+    """One line when a newer tagged release exists. Checks at most once a day (cached in state), silent when offline
+    or disabled (`update_check = false` in the profile, or AGENTCTX_NO_UPDATE_CHECK=1). Never pulls or runs anything."""
+    if prof.get("update_check", True) is False or os.environ.get("AGENTCTX_NO_UPDATE_CHECK"):
+        return None
+    cache = state.get("_update") or {}
+    now = time.time()
+    if now - cache.get("checked", 0) >= UPDATE_TTL:
+        latest = latest_tag()  # failure (offline): ask again in an hour and keep what we knew
+        cache = state["_update"] = dict(checked=now if latest else now - UPDATE_TTL + 3600, latest=latest or cache.get("latest"))
+    latest = cache.get("latest")
+    if latest and vtuple(latest) > vtuple(VERSION):
+        flag = ", có BREAKING" if breaking(VERSION, latest) else ""
+        return f"agentctx {latest} có bản mới (đang dùng {VERSION}{flag}): xem `agentctx changelog`"
+
+
+def changelog_sections(text):
+    """[(version, [lines])] from '## X.Y.Z' headings."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"##\s+v?(\d+\.\d+\.\d+)", line)
+        if m:
+            out.append((m.group(1), []))
+        elif out:
+            out[-1][1].append(line)
+    return out
+
+
+def render_changelog(text, since):
+    """Sections newer than `since`, each with its BREAKING lines first."""
+    out = []
+    for v, lines in changelog_sections(text):
+        if vtuple(v) > vtuple(since):
+            lines = [l for l in lines if l.strip()]
+            out.append(f"## {v}\n" + "\n".join([*(l for l in lines if "BREAKING:" in l), *(l for l in lines if "BREAKING:" not in l)]))
+    return "\n\n".join(out)
+
+
+def fetch_tags():
+    try:
+        subprocess.run(["git", "-C", str(REPO), "fetch", "--tags", "--quiet"], capture_output=True, timeout=15,
+                       env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def cmd_changelog(a):
+    """Changelog entries newer than --since (default: the running version), read from the newest fetched tag."""
+    fetch_tags()
+    tags = [t[1:] for t in git(REPO, "tag", "--list", "v*").split() if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
+    newest = max(tags, key=vtuple) if tags else None
+    text = git(REPO, "show", f"v{newest}:CHANGELOG.md") if newest and vtuple(newest) > vtuple(VERSION) else ""
+    if not text and (REPO / "CHANGELOG.md").exists():
+        text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+    out = render_changelog(text, a.since or VERSION)
+    print(out or f"Không có mục nào mới hơn {a.since or VERSION}.")
+    return 0
+
 
 def read_config(repo):
     f = repo / CONFIG_FILE
@@ -623,6 +708,8 @@ def cmd_sync(a):
             if ad["proj_skills"] and agent in prof["agents"]:
                 sk = [(n, p, pr["layer"]) for n, p in layer_skills(repo, pr["layer"], agent)]
                 sync_skills(sk, root / ad["proj_skills"], agent, a.dry_run, log, src, getattr(a, "takeover", False))
+    if note := update_notice(prof, state):
+        print(note)
     if not a.dry_run:
         save_state(state)
     return rc
@@ -736,6 +823,7 @@ def cmd_lint(a):
 def cmd_status(a):
     prof, state = load_profile(), load_state()
     repo = prof["repo"]
+    print(f"agentctx {VERSION} · schema repo dữ liệu {data_schema(prof['repo'])}/{SCHEMA} · format {FORMAT}")
     mode = "ghi" if prof["write_user_level"] else "CHỈ ĐỌC (write_user_level=false)"
     print(f"user-level: {' + '.join(prof['layers'])}  (skills: {' + '.join(prof['skill_layers'])})  [{mode}]")
     rendered = Path(os.environ.get("AGENTCTX_HOME", HOME / ".agentctx")) / "rendered/memories"
@@ -760,6 +848,11 @@ def cmd_status(a):
         print(sp)
     inbox = list((repo / "inbox").glob("*.md"))
     print(f"inbox: {len(inbox)} memory chờ duyệt")
+    cached = dict(state.get("_update") or {})
+    if note := update_notice(prof, state):
+        print(note)
+    if state.get("_update") != cached:
+        save_state(state)
     for s, src in claudeai_custom_skills():
         matches = list(repo.glob(f"layers/**/skills/{s['name']}"))
         for m in matches:
@@ -1312,6 +1405,7 @@ def cmd_viz(a):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="agentctx")
+    p.add_argument("--version", action="version", version=f"agentctx {VERSION} (schema {SCHEMA}, format {FORMAT})")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sync")
     s.add_argument("--dry-run", action="store_true")
@@ -1355,6 +1449,9 @@ def main(argv=None):
         if name == "approve":
             x.add_argument("--to")
     rv.set_defaults(fn=cmd_review)
+    cl = sub.add_parser("changelog", help="thay đổi mới hơn phiên bản đang chạy (đọc từ tag mới nhất)")
+    cl.add_argument("--since", help="phiên bản bắt đầu (mặc định: đang chạy)")
+    cl.set_defaults(fn=cmd_changelog)
     mg = sub.add_parser("migrate", help="nâng repo dữ liệu lên schema hiện tại của tool")
     mg.add_argument("--dry-run", action="store_true")
     mg.set_defaults(fn=cmd_migrate)

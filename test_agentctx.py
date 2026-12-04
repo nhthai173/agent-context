@@ -8,6 +8,7 @@ from pathlib import Path
 tmp = Path(tempfile.mkdtemp())
 os.environ.update(HOME=str(tmp / "home"), CODEX_HOME=str(tmp / "home/.codex"),
                   AGENTCTX_HOME=str(tmp / "home/.agentctx"), AGENTCTX_PROFILE=str(tmp / "profile.toml"))
+os.environ["AGENTCTX_NO_UPDATE_CHECK"] = "1"  # tests never touch the network
 import agentctx as A  # noqa: E402  (after env so HOME is the sandbox)
 A.HOME = tmp / "home"
 
@@ -498,6 +499,44 @@ A.write_config(bob["repo"], {"schema": A.SCHEMA + 1, "source": bsid})
 rc, out = run(bob, "sync", "--takeover"); assert rc == 1 and f"schema {A.SCHEMA + 1}" in out and snapshot() == before, "newer schema refused, nothing written"
 rc, out = run(bob, "migrate"); assert rc == 1 or "cập nhật agentctx" in out
 A.write_config(bob["repo"], {"schema": A.SCHEMA, "source": bsid})
+
+# 11. versioning: VERSION matches CHANGELOG, breaking rule, update notice (cached, daily, quiet offline), changelog output
+import re, time
+secs = A.changelog_sections((Path(__file__).parent / "CHANGELOG.md").read_text(encoding="utf-8"))
+assert re.fullmatch(r"\d+\.\d+\.\d+", A.VERSION) and secs[0][0] == A.VERSION, "CHANGELOG top entry is VERSION"
+assert A.breaking("0.2.0", "0.3.0") and not A.breaking("0.2.0", "0.2.1") and A.breaking("0.9.0", "1.0.0") and not A.breaking("1.2.0", "1.3.0")
+os.environ.pop("AGENTCTX_NO_UPDATE_CHECK")
+calls, real_latest = [], A.latest_tag
+A.latest_tag = lambda: (calls.append(1), "9.9.9")[1]
+state, prof0 = {}, {}
+note = A.update_notice(prof0, state)
+assert "9.9.9" in note and "BREAKING" in note and "agentctx changelog" in note, note
+assert A.update_notice(prof0, state) == note and len(calls) == 1, "checked once, then cached"
+state["_update"]["checked"] -= 25 * 3600
+A.update_notice(prof0, state); assert len(calls) == 2, "asks again after a day"
+assert A.update_notice({"update_check": False}, {}) is None, "profile opt-out"
+os.environ["AGENTCTX_NO_UPDATE_CHECK"] = "1"
+assert A.update_notice(prof0, {}) is None, "env opt-out"
+os.environ.pop("AGENTCTX_NO_UPDATE_CHECK")
+A.latest_tag = lambda: None
+off = {}
+assert A.update_notice(prof0, off) is None and off["_update"]["latest"] is None, "offline: silent, retry later"
+assert off["_update"]["checked"] < time.time() - A.UPDATE_TTL + 3700, "offline retry is within the hour, not a day"
+A.latest_tag = lambda: A.VERSION
+assert A.update_notice(prof0, {}) is None, "same version: nothing to say"
+A.latest_tag = real_latest
+os.environ["AGENTCTX_NO_UPDATE_CHECK"] = "1"
+text = "## 0.3.0 — d\n- nice thing\n- BREAKING: big change\n\n## 0.2.0 — d\n- old\n"
+out = A.render_changelog(text, "0.2.0")
+assert out.startswith("## 0.3.0") and out.index("BREAKING") < out.index("nice thing") and "old" not in out, "BREAKING lines first, only newer sections"
+A.fetch_tags = lambda: None
+rc, out = run(alice, "changelog", "--since", "0.1.0"); assert rc == 0 and "## 0.2.0" in out and out.index("BREAKING:") < out.index("Thêm"), out
+rc, out = run(alice, "changelog"); assert "Không có mục nào mới hơn" in out
+rc, out = run(alice, "status"); assert f"agentctx {A.VERSION}" in out, out
+try:
+    A.main(["--version"])
+except SystemExit as e:
+    assert e.code == 0
 
 os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(tmp / "profile.toml"), str(tmp / "home/.agentctx")
 A.HOME = tmp / "home"
