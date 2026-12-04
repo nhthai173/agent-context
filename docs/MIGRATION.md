@@ -1,6 +1,6 @@
 # Hướng dẫn chuyển phiên bản
 
-Mỗi mục là một lần chuyển. Xem `agentctx --version` để biết bạn đang ở phiên bản nào, [CHANGELOG.md](CHANGELOG.md) để biết thay đổi.
+Mỗi mục là một lần chuyển. Xem `agentctx --version` để biết bạn đang ở phiên bản nào, [CHANGELOG.md](../CHANGELOG.md) để biết thay đổi.
 
 <a id="v0.2"></a>
 ## 0.1 → 0.2: trục môi trường, một nguồn cho mỗi project, schema
@@ -14,9 +14,9 @@ Thay đổi này có hai nhóm người đọc. Xem mục của bạn.
 
 1. **Mục "Máy hiện tại"** ở đầu block user-level (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`): tên máy, hệ điều hành, mạng khai trong profile, và quy tắc "IP và đường dẫn trong memory thuộc về một máy hoặc mạng có tên, kiểm tra `hostname`, `ipconfig`/`ip route` trước khi dùng".
 2. **Layer máy** `layers/users/<user>/machines/<machine>/{instructions,skills,memories}`: chỉ nạp vào file user-level của đúng máy đó, không bao giờ vào file project. Dành cho thứ chỉ đúng với một máy (đường dẫn, công cụ cài trên máy, instance đang chạy).
-3. **Lint** bắt nội dung gắn với một máy hoặc mạng mà không nói rõ: `this Mac`, `/Users/<tên>`, `~/Desktop`, IP riêng thiếu `network:`. Chi tiết: README mục "Máy và mạng".
+3. **Lint** bắt nội dung gắn với một máy hoặc mạng mà không nói rõ: `this Mac`, `/Users/<tên>`, `~/Desktop`, IP riêng thiếu `network:`. Chi tiết: [docs/concepts.vi.md](concepts.vi.md#máy-và-mạng).
 4. File project (`AGENTS.md`) có thêm mục **"Môi trường"** với cùng quy tắc kiểm tra. Mục này không chứa dữ kiện của máy nào.
-5. **Một nguồn cho mỗi project**: block trong file sinh ra ghi `format`, `source` và `hash`; mỗi memory trong `.agentctx/memories/` mang `origin`. `sync` từ chối ghi đè block của nguồn khác (`sync --takeover` khi đổi người duy trì), không còn xoá memory của người khác, và `DRIFT` tự kiểm theo hash nên hai máy của cùng một người không báo nhầm. Chi tiết: README mục "Mục đích và mô hình chia sẻ".
+5. **Một nguồn cho mỗi project**: block trong file sinh ra ghi `format`, `source` và `hash`; mỗi memory trong `.agentctx/memories/` mang `origin`. `sync` từ chối ghi đè block của nguồn khác (`sync --takeover` khi đổi người duy trì), không còn xoá memory của người khác, và `DRIFT` tự kiểm theo hash nên hai máy của cùng một người không báo nhầm. Chi tiết: [docs/concepts.vi.md](concepts.vi.md#mô-hình-chia-sẻ-một-nguồn-cho-mỗi-project).
 
 ### Bạn dùng `agentctx` với repo dữ liệu riêng
 
@@ -29,7 +29,7 @@ Lint chạy trên repo dữ liệu của bạn. Memory cũ có "this Mac" hay đ
    networks = ["home", "office"]       # mạng máy này hay ở, chỉ để hiện trong "Máy hiện tại"
    ```
 3. Xem lint nói gì: `uv run agentctx.py lint`. Sửa các dòng `ERROR` theo bảng dưới. Dòng `WARN` thì nên sửa nhưng không chặn.
-4. `uv run agentctx.py migrate` để nâng repo dữ liệu lên schema 2 (xem README mục "Phiên bản"). Lệnh không sửa nội dung có sẵn, chỉ ghi `agentctx.toml`. Chạy `migrate --dry-run` trước nếu muốn xem.
+4. `uv run agentctx.py migrate` để nâng repo dữ liệu lên schema 2 (xem [docs/concepts.vi.md](concepts.vi.md#phiên-bản)). Lệnh không sửa nội dung có sẵn, chỉ ghi `agentctx.toml`. Chạy `migrate --dry-run` trước nếu muốn xem.
 5. Xem trước: `uv run agentctx.py sync --dry-run`. Sẽ thấy `write` cho file user-level và cho `AGENTS.md` của từng project đã đăng ký (mục "Môi trường" mới).
 6. `uv run agentctx.py sync`. Lần đầu sync cũng ghi `source` (id ngẫu nhiên của nguồn) vào `agentctx.toml`. **Commit `agentctx.toml`** vào repo dữ liệu để các máy khác của bạn dùng cùng nguồn.
 7. Commit các file sinh ra trong repo project như mọi lần. Lần này diff lớn hơn thường lệ, một lần duy nhất: dòng đầu của block đổi (thêm `format`, `source`, `hash`) và mỗi file trong `.agentctx/memories/` có thêm dòng `origin:`.
