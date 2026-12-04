@@ -3,15 +3,18 @@
 # requires-python = ">=3.11"
 # ///
 """agentctx: sync instructions/skills/memories from layers into coding agents. Stdlib only."""
-import contextlib, io, argparse, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time, tomllib, unicodedata
+import contextlib, io, argparse, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time, tomllib, unicodedata, uuid
 from datetime import date
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
 HOME = Path.home()
-BEGIN = "<!-- agentctx:begin (generated — đừng sửa tay, sửa trong agent-context) -->"
+BEGIN_TAG = "<!-- agentctx:begin"
+BEGIN_NOTE = "(sinh bởi agentctx, github.com/nhthai173/agent-context; đừng sửa tay, sửa trong repo dữ liệu rồi sync) -->"
 END = "<!-- agentctx:end -->"
-BLOCK_RE = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END), re.S)
+BLOCK_RE = re.compile(re.escape(BEGIN_TAG) + r"[^\n]*-->.*?" + re.escape(END), re.S)
+FORMAT = 1  # đổi khi hình dạng file sinh ra đổi; tool cũ không ghi đè block có format cao hơn
+SOURCE_FILE = ".agentctx-source"  # trong repo dữ liệu: id ngẫu nhiên của nguồn, commit để mọi máy của bạn dùng chung
 MARK = ".agentctx"
 PROJ_MEM = Path(".agentctx/memories")  # committed copy of memories inside a project repo
 SECRET_RE = re.compile(
@@ -162,6 +165,22 @@ def load_profile():
 
 # ---------- projects: identity = git remote, owner = folder it sits under ----------
 
+def source_id(prof, create=False):
+    """Opaque id of the data repo that writes generated files. Random (not a hash of the repo URL, which a
+    guesser could confirm) and stored in the repo so all your machines share it. create=False never writes."""
+    if prof.get("source"):
+        return str(prof["source"])
+    f = prof["repo"] / SOURCE_FILE
+    if f.exists():
+        return f.read_text(encoding="utf-8").strip()
+    if not create:
+        return "pending"
+    sid = uuid.uuid4().hex[:12]
+    f.write_text(sid + "\n", encoding="utf-8", newline="\n")
+    print(f"note   tạo {f}: commit file này vào repo dữ liệu để các máy khác của bạn dùng cùng nguồn")
+    return sid
+
+
 def git(path, *args):
     r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -303,13 +322,17 @@ def env_header(prof):
     return "## Máy hiện tại\n\n" + "\n".join(lines)
 
 
-def render_block(repo, layers, agent, rendered_dir, header=None):
+def render_block(repo, layers, agent, rendered_dir, header=None, extras=None):
+    """Body of the managed block (write_block wraps it with source/hash). extras: layer -> [(name, desc, filename)]
+    of memories in the project repo that this source did not write; they stay indexed."""
     parts, index = ([header] if header else []), []
     for layer in layers:
         for title, body in layer_instructions(repo, layer, agent):
             parts.append(f"## {title}\n\n{body.replace('{{repo}}', repo.as_posix()).replace('{{tool}}', REPO.as_posix())}")
         for name, desc, f in layer_memories(repo, layer):
             index.append(f"- [{name}]({(rendered_dir / layer / f.name).as_posix()}) — {short(desc)}")
+        for ename, edesc, efile in (extras or {}).get(layer, ()):
+            index.append(f"- [{ename}]({(rendered_dir / layer / efile).as_posix()}) — {short(edesc)} [nguồn khác]")
     if index:
         head = ""
         if rendered_dir.is_absolute():  # ghi base một lần, link còn lại tương đối (đỡ token)
@@ -317,12 +340,12 @@ def render_block(repo, layers, agent, rendered_dir, header=None):
             index = [i.replace(f"]({base}", "](") for i in index]
             head = f"Đường dẫn dưới đây tương đối so với `{base}`.\n\n"
         parts.append("## Shared memories\n\n" + head + "\n".join(index))
-    return f"{BEGIN}\n" + "\n\n".join(parts) + f"\n{END}"
+    return "\n\n".join(parts)
 
 
 def user_block(repo, layers, agent, rendered, prof):
-    """render_block cho file user-level, nhưng rỗng khi write_user_level=false (§write_user_level)."""
-    return render_block(repo, layers, agent, rendered, env_header(prof)) if prof["write_user_level"] else f"{BEGIN}\n{END}"
+    """Body cho file user-level, nhưng rỗng khi write_user_level=false (§write_user_level)."""
+    return render_block(repo, layers, agent, rendered, env_header(prof)) if prof["write_user_level"] else ""
 
 
 def copy_memories(repo, layers, rendered_dir, dry):
@@ -336,15 +359,53 @@ def copy_memories(repo, layers, rendered_dir, dry):
             shutil.copy2(f, dst / f.name)
 
 
-def write_block(path, block, state, force, dry, log):
-    """Replace managed block in path. Refuses if the block was edited by hand since last sync."""
-    key = str(path)
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
+def wrap_block(body, source):
+    head = f"{BEGIN_TAG} format={FORMAT} source={source} hash={sha(body)} {BEGIN_NOTE}"
+    return head + "\n" + (body + "\n" if body else "") + END
+
+
+def block_info(text):
+    """-> dict(source, hash, format, body, raw, span) of the managed block in text, or None. Old blocks have no attrs."""
     m = BLOCK_RE.search(text)
-    if m and key in state and sha(m.group(0)) != state[key] and not force:
-        log(f"DRIFT  {path} (block bị sửa tay; chuyển thay đổi vào agent-context rồi --force)")
+    if not m:
+        return None
+    raw = m.group(0)
+    head, _, rest = raw.partition("\n")
+    inner = rest[:len(rest) - len(END)]
+    attr = lambda k: (re.search(rf"\b{k}=(\S+)", head) or [None, None])[1]
+    return dict(source=attr("source"), hash=attr("hash"), format=int(attr("format") or 0),
+                body=inner[:-1] if inner.endswith("\n") else inner, raw=raw, span=m.span())
+
+
+def block_problem(path, source, state, force, takeover, guard):
+    """Why sync must not touch the managed block of this file, or None. Called before anything else is written,
+    so a refused project leaves its memories and skills alone too."""
+    info = block_info(path.read_text(encoding="utf-8")) if path.exists() else None
+    if not info:
+        return None
+    if info["format"] > FORMAT:
+        return f"FORMAT {path} (block do agentctx mới hơn ghi: format {info['format']} > {FORMAT}; cập nhật agentctx)"
+    if guard and info["source"] and info["source"] != source and not takeover:
+        return (f"OWNER  {path} (block do nguồn {info['source']} ghi, nguồn của bạn là {source}; mỗi project chỉ một người sync. "
+                "Người duy trì mới thì chạy sync --takeover)")
+    if info["hash"]:
+        drift = sha(info["body"]) != info["hash"]  # tự kiểm: không phụ thuộc máy hay người ghi
+    else:  # block cũ chưa có hash: dùng hash đã lưu ở máy này
+        drift = str(path) in state and sha(info["raw"]) != state[str(path)]
+    if drift and not force:
+        return f"DRIFT  {path} (block bị sửa tay; chuyển thay đổi vào repo dữ liệu rồi --force)"
+
+
+def write_block(path, body, source, state, force, takeover, guard, dry, log):
+    """Replace the managed block in path. Refuses (see block_problem) instead of overwriting."""
+    problem = block_problem(path, source, state, force, takeover, guard)
+    if problem:
+        log(problem)
         return False
-    new = text[:m.start()] + block + text[m.end():] if m else (text.rstrip("\n") + "\n\n" if text else "") + block + "\n"
+    block = wrap_block(body, source)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    info = block_info(text)
+    new = text[:info["span"][0]] + block + text[info["span"][1]:] if info else (text.rstrip("\n") + "\n\n" if text else "") + block + "\n"
     if new == text:
         log(f"ok     {path}")
     else:
@@ -352,15 +413,73 @@ def write_block(path, block, state, force, dry, log):
         if not dry:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(new, encoding="utf-8", newline="\n")
-    state[key] = sha(block)
+    state[str(path)] = sha(block)
     return True
 
 
-def sync_skills(skills, dest, label, dry, log):
-    """Copy skills into dest, tagging each with a marker; remove stale tagged ones; never touch unmarked."""
+def stamp_origin(text, source):
+    """Put `origin: <source>` in the frontmatter, leaving every other byte as it was."""
+    text = text.replace("\r\n", "\n")
+    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        return f"---\norigin: {source}\n---\n" + text
+    fm = re.sub(r"(?m)^origin:.*\n?", "", m.group(1)).rstrip("\n")
+    return f"---\n{fm}\norigin: {source}\n---\n" + text[m.end():]
+
+
+def sync_project_memories(repo, layers, root, source, takeover, dry, log):
+    """Reconcile <root>/.agentctx/memories with this source's memories without touching anyone else's files.
+    Files stamped with our origin are rewritten, or removed once gone from the repo. Files with another origin,
+    or none (added by hand / by a teammate's PR), are kept. -> layer -> [(name, desc, filename)] of the kept ones."""
+    extras, wrote, removed = {}, 0, 0
+    for layer in layers:
+        dst = root / PROJ_MEM / layer
+        mine = {f.name: f for _, _, f in layer_memories(repo, layer)}
+        for f in sorted(dst.glob("*.md")) if dst.is_dir() else []:
+            if f.name in mine:
+                continue
+            meta, _ = parse_md(f)
+            if meta.get("origin") == source:
+                removed += 1
+                if not dry:
+                    f.unlink()
+            else:
+                extras.setdefault(layer, []).append((meta.get("name", f.stem), meta.get("description", ""), f.name))
+        for fname, src in mine.items():
+            d = dst / fname
+            if d.exists():
+                meta, _ = parse_md(d)
+                if meta.get("origin") and meta["origin"] != source and not takeover:
+                    log(f"CONFLICT {d} (của nguồn {meta['origin']}, giữ bản đó; --takeover để ghi đè)")
+                    extras.setdefault(layer, []).append((meta.get("name", d.stem), meta.get("description", ""), fname))
+                    continue
+            text = stamp_origin(src.read_text(encoding="utf-8"), source)
+            if not d.exists() or d.read_text(encoding="utf-8").replace("\r\n", "\n") != text:
+                wrote += 1
+                if not dry:
+                    d.parent.mkdir(parents=True, exist_ok=True)
+                    d.write_text(text, encoding="utf-8", newline="\n")
+    if wrote or removed:
+        log(f"memory {root / PROJ_MEM}: {wrote} ghi, {removed} xoá")
+    return extras
+
+
+def foreign_skill(d, source, takeover):
+    """Marker of a skill dir written by another source (and we are not taking over)."""
+    try:
+        msrc = json.loads((d / MARK).read_text()).get("source")
+    except (OSError, ValueError):
+        return False
+    return bool(msrc and source and msrc != source and not takeover)
+
+
+def sync_skills(skills, dest, label, dry, log, source=None, takeover=False):
+    """Copy skills into dest, tagging each with a marker (layer, hash, source); remove stale tagged ones; never
+    touch unmarked ones or ones tagged by another source."""
     want = {}
     for name, src, layer in skills:
         want[name] = (src, layer)  # later layer wins
+    mark = lambda layer, h: json.dumps({"layer": layer, "hash": h, "source": source})
     for name, (src, layer) in want.items():
         d = dest / name
         h = dir_hash(src)
@@ -371,9 +490,12 @@ def sync_skills(skills, dest, label, dry, log):
             if dir_hash(d) == h:  # identical hand-installed copy: adopt it
                 log(f"adopt  {d}")
                 if not dry:
-                    (d / MARK).write_text(json.dumps({"layer": layer, "hash": h}))
+                    (d / MARK).write_text(mark(layer, h))
             else:
                 log(f"skip   {d} (không do agentctx quản lý)")
+            continue
+        if (d / MARK).exists() and foreign_skill(d, source, takeover):
+            log(f"skip   {d} (của nguồn khác; --takeover để ghi đè)")
             continue
         if (d / MARK).exists() and json.loads((d / MARK).read_text()).get("hash") == h:
             continue
@@ -381,10 +503,10 @@ def sync_skills(skills, dest, label, dry, log):
         if not dry:
             shutil.rmtree(d, ignore_errors=True)
             shutil.copytree(src, d)
-            (d / MARK).write_text(json.dumps({"layer": layer, "hash": h}))
+            (d / MARK).write_text(mark(layer, h))
     if dest.exists():
         for d in dest.iterdir():
-            if not d.is_symlink() and (d / MARK).exists() and d.name not in want:
+            if not d.is_symlink() and (d / MARK).exists() and d.name not in want and not foreign_skill(d, source, takeover):
                 if git(d, "ls-files", "."):  # committed in some repo: that copy is the source, never delete
                     log(f"unmanage {d} (git track, chỉ gỡ marker)")
                     if not dry:
@@ -406,7 +528,7 @@ def has_content(repo, layers):
 
 
 def has_block(path):
-    return path.exists() and BEGIN in path.read_text(encoding="utf-8")
+    return path.exists() and BEGIN_TAG in path.read_text(encoding="utf-8")
 
 
 def cmd_sync(a):
@@ -421,22 +543,24 @@ def cmd_sync(a):
         log(w)
     rendered = Path(os.environ.get("AGENTCTX_HOME", HOME / ".agentctx")) / "rendered/memories"
     layers = prof["layers"]
+    src = source_id(prof, create=not a.dry_run)
     copy_memories(repo, layers, rendered, a.dry_run)
     rc = 0
     for agent in prof["agents"]:
         if a.agent and agent != a.agent:
             continue
         ad = ADAPTERS[agent]
-        block = user_block(repo, layers, agent, rendered, prof)
-        if ad["limit"] and len(block.encode()) > ad["limit"]:
-            log(f"ERROR  {agent}: block {len(block.encode())}B vượt giới hạn {ad['limit']}B")
+        body = user_block(repo, layers, agent, rendered, prof)
+        size = len(wrap_block(body, src).encode())
+        if ad["limit"] and size > ad["limit"]:
+            log(f"ERROR  {agent}: block {size}B vượt giới hạn {ad['limit']}B")
             rc = 1
             continue
-        rc |= not write_block(ad["instr"](), block, state, a.force, a.dry_run, log)
+        rc |= not write_block(ad["instr"](), body, src, state, a.force, getattr(a, "takeover", False), False, a.dry_run, log)
         skills = [(n, p, l) for l in prof["skill_layers"] for n, p in layer_skills(repo, l, agent)]
-        sync_skills(skills, ad["skills"](), agent, a.dry_run, log)
+        sync_skills(skills, ad["skills"](), agent, a.dry_run, log, src, getattr(a, "takeover", False))
         if "legacy_skills" in ad:  # migrate: drop our tagged copies from the old location (unmarked ones stay)
-            sync_skills([], ad["legacy_skills"](), agent, a.dry_run, log)
+            sync_skills([], ad["legacy_skills"](), agent, a.dry_run, log, src, getattr(a, "takeover", False))
     # Project scope: owning team + project go into the (committed) project files, memories
     # copied into the repo and linked relatively so they resolve on any clone/machine.
     for pr, root in checkouts(prof):
@@ -444,12 +568,15 @@ def cmd_sync(a):
         if not has_content(repo, players) and not has_block(root / "AGENTS.md"):
             log(f"empty  {root} (chưa có nội dung cho {pr['layer']})")
             continue
-        if not a.dry_run:
-            shutil.rmtree(root / PROJ_MEM, ignore_errors=True)
-        copy_memories(repo, players, root / PROJ_MEM, a.dry_run)
+        problem = block_problem(root / "AGENTS.md", src, state, a.force, getattr(a, "takeover", False), True)
+        if problem:  # decide before writing anything: a refused project keeps its memories and skills as they are
+            log(problem)
+            rc = 1
+            continue
+        extras = sync_project_memories(repo, players, root, src, getattr(a, "takeover", False), a.dry_run, log)
         write_viz(root, repo, players, a.dry_run)
-        block = render_block(repo, players, "codex", PROJ_MEM, "## Môi trường\n\n- " + ENV_RULE)  # agent-neutral content
-        rc |= not write_block(root / "AGENTS.md", block, state, a.force, a.dry_run, log)
+        body = render_block(repo, players, "codex", PROJ_MEM, "## Môi trường\n\n- " + ENV_RULE, extras)  # agent-neutral content
+        rc |= not write_block(root / "AGENTS.md", body, src, state, a.force, getattr(a, "takeover", False), True, a.dry_run, log)
         cl = root / "CLAUDE.md"
         text = cl.read_text(encoding="utf-8") if cl.exists() else ""
         if "@AGENTS.md" not in text:
@@ -460,7 +587,7 @@ def cmd_sync(a):
         for agent, ad in ADAPTERS.items():
             if ad["proj_skills"] and agent in prof["agents"]:
                 sk = [(n, p, pr["layer"]) for n, p in layer_skills(repo, pr["layer"], agent)]
-                sync_skills(sk, root / ad["proj_skills"], agent, a.dry_run, log)
+                sync_skills(sk, root / ad["proj_skills"], agent, a.dry_run, log, src, getattr(a, "takeover", False))
     if not a.dry_run:
         save_state(state)
     return rc
@@ -555,8 +682,7 @@ def size_issues(repo):
         ad = ADAPTERS[agent]
         if not ad["limit"]:
             continue
-        block = render_block(repo, layers, agent, Path("rendered/memories"), env_header(prof))
-        size = len(block.encode())
+        size = len(wrap_block(render_block(repo, layers, agent, Path("rendered/memories"), env_header(prof)), "0" * 12).encode())
         if size > ad["limit"]:
             out.append(f"ERROR  {agent}: block {size}B vượt giới hạn {ad['limit']}B")
     return out
@@ -577,17 +703,20 @@ def cmd_status(a):
     mode = "ghi" if prof["write_user_level"] else "CHỈ ĐỌC (write_user_level=false)"
     print(f"user-level: {' + '.join(prof['layers'])}  (skills: {' + '.join(prof['skill_layers'])})  [{mode}]")
     rendered = Path(os.environ.get("AGENTCTX_HOME", HOME / ".agentctx")) / "rendered/memories"
-    files = [(ADAPTERS[g]["instr"](), user_block(repo, prof["layers"], g, rendered, prof)) for g in prof["agents"]]
-    files += [(root / "AGENTS.md", render_block(repo, project_layers(pr), "codex", PROJ_MEM))
+    src = source_id(prof)
+    files = [(ADAPTERS[g]["instr"](), user_block(repo, prof["layers"], g, rendered, prof), False) for g in prof["agents"]]
+    files += [(root / "AGENTS.md", render_block(repo, project_layers(pr), "codex", PROJ_MEM,
+                                                "## Môi trường\n\n- " + ENV_RULE), True)
               for pr, root in checkouts(prof)
               if has_content(repo, project_layers(pr)) or has_block(root / "AGENTS.md")]
-    for path, want in files:
-        m = BLOCK_RE.search(path.read_text(encoding="utf-8")) if path.exists() else None
-        if not m:
+    for path, want, guard in files:
+        info = block_info(path.read_text(encoding="utf-8")) if path.exists() else None
+        problem = block_problem(path, src, state, False, False, guard) if info else None
+        if not info:
             print(f"missing {path}")
-        elif str(path) in state and sha(m.group(0)) != state[str(path)]:
-            print(f"DRIFT   {path} (sửa tay)")
-        elif m.group(0) != want:
+        elif problem:
+            print(problem)
+        elif info["body"] != want:
             print(f"stale   {path} (repo đã đổi, cần sync)")
         else:
             print(f"ok      {path}")
@@ -949,6 +1078,36 @@ def claudeai_custom_skills():
             yield s, src
 
 
+def cmd_import(a):
+    """Pull memories that nobody stamped (added by hand or by a teammate's PR) from a project repo's
+    .agentctx/memories into the inbox; review/approve them into your data repo, the next sync stamps them."""
+    prof = load_profile()
+    repo = prof["repo"]
+    root = Path(a.path).resolve()
+    pr = match_project(projects(repo), project_id(root))
+    if not pr:
+        sys.exit(f"{root} chưa đăng ký (agentctx project add {root} --owner ...)")
+    known = existing_slugs(repo) | rejected(repo)
+    base, n = root / PROJ_MEM, 0
+    for f in sorted(base.rglob("*.md")) if base.is_dir() else []:
+        meta, body = parse_md(f)
+        name = meta.get("name", f.stem)
+        if meta.get("origin") or name in known:
+            continue
+        layer = f.parent.relative_to(base).as_posix()
+        new = dict(name=name, description=meta.get("description") or name, type=meta.get("type") or "project",
+                   author=meta.get("author", prof["user"]), created=meta.get("created", date.today().isoformat()),
+                   updated=date.today().isoformat(), proposed_layer=layer,
+                   scope_reason=f"import từ {root.name}/{PROJ_MEM.as_posix()} (file không có origin: thêm tay hoặc qua PR)")
+        dst = repo / "inbox" / f"{name}.md"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(dump_md(new, body), encoding="utf-8", newline="\n")
+        print(f"import {f} -> inbox/{name}.md")
+        n += 1
+    print(f"{n} memory mới trong inbox")
+    return 0
+
+
 def cmd_import_claudeai(a):
     prof = load_profile()
     dest_root = prof["repo"] / "layers" / (a.to or f"users/{prof['user']}") / "skills"
@@ -1047,7 +1206,7 @@ def cmd_mcp(a):
             print(" | ".join(r[k] for k in ("agent", "scope", "name", "transport", "target", "source")))
     return 0
 
-def viz_html(repo, files):
+def viz_html(repo, files, stamp=True):
     """viz.html template + memory files as JSON -> one self-contained HTML string."""
     mems = []
     for f in sorted(files):
@@ -1057,7 +1216,7 @@ def viz_html(repo, files):
         mems.append({**{k: v if isinstance(v, str) else ", ".join(v) for k, v in meta.items()},
                      "name": meta.get("name", f.stem), "layer": layer, "file": rel.as_posix(), "body": body})
     layers = sorted({m["layer"] for m in mems})
-    data = json.dumps(dict(memories=mems, layers=layers, generated=time.strftime("%Y-%m-%d %H:%M")), ensure_ascii=False)
+    data = json.dumps(dict(memories=mems, layers=layers, generated=time.strftime("%Y-%m-%d %H:%M") if stamp else ""), ensure_ascii=False)
     return (REPO / "viz.html").read_text(encoding="utf-8").replace("/*DATA*/null", data.replace("</", "<\\/"))
 
 
@@ -1068,7 +1227,7 @@ def write_viz(root, repo, players, dry):
         return
     (root / PROJ_MEM.parent).mkdir(parents=True, exist_ok=True)
     (root / PROJ_MEM.parent / "viz.html").write_text(
-        viz_html(repo, [f for l in players for _, _, f in layer_memories(repo, l)]), encoding="utf-8", newline="\n")
+        viz_html(repo, [f for l in players for _, _, f in layer_memories(repo, l)], stamp=False), encoding="utf-8", newline="\n")
     (root / PROJ_MEM.parent / ".ignore").write_text("viz.html\n", encoding="utf-8", newline="\n")
 
 
@@ -1092,6 +1251,7 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--agent")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--takeover", action="store_true", help="ghi đè block/memory/skill do nguồn khác ghi (người duy trì mới)")
     s.set_defaults(fn=cmd_sync)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     sub.add_parser("lint").set_defaults(fn=cmd_lint)
@@ -1129,6 +1289,9 @@ def main(argv=None):
         if name == "approve":
             x.add_argument("--to")
     rv.set_defaults(fn=cmd_review)
+    im = sub.add_parser("import", help="kéo memory không có origin từ .agentctx/memories của một repo project vào inbox")
+    im.add_argument("path", nargs="?", default=".")
+    im.set_defaults(fn=cmd_import)
     ic = sub.add_parser("import-claudeai")
     ic.add_argument("--to")
     ic.set_defaults(fn=cmd_import_claudeai)

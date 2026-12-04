@@ -20,14 +20,16 @@ Kho instructions / skills / memories dùng chung cho Claude Code và Codex. Scri
 - **Repo project**: `AGENTS.md` (block sinh ra), `CLAUDE.md` (`@AGENTS.md`), `.agentctx/memories/`, `.claude/skills`. Instructions và memories của layer team (owner của project) và layer project đi vào đây; `.claude/skills` chỉ nhận skill của layer project. Layer global, user và máy thì không (trừ quy tắc "Môi trường", là văn bản chung do tool chèn). Các file này **được commit**.
 - **Đồng nghiệp** nhận instructions và memories của team qua repo project bằng git, không cần cài `agentctx`. Skill của layer team không vào repo project: chỉ người chạy `agentctx` có `teams = [...]` trong profile mới có chúng ở `~/.claude/skills`; Codex không nhận skill project. Người cài `agentctx` còn có global và layer của chính họ.
 
-**Giả định quan trọng: mỗi project có một nguồn sự thật.** Block trong `AGENTS.md` và thư mục `.agentctx/memories/` là file sinh ra từ repo dữ liệu của *người chạy sync*, và bị ghi đè toàn bộ ở mỗi lần sync. Hệ quả:
+**Giả định quan trọng: mỗi project có một nguồn sự thật (một người duy trì).** Block trong `AGENTS.md` và `.agentctx/memories/` là file sinh ra từ repo dữ liệu của *người chạy sync*. Mỗi repo dữ liệu có một id nguồn ngẫu nhiên trong file `.agentctx-source` (sync tạo lần đầu; **commit file này** để mọi máy của bạn dùng chung một nguồn). Block ghi `format`, `source` và `hash` của chính nó, và `sync` làm theo các quy tắc sau:
 
-- Memories của nhiều người **không tự gộp**. Hai người có repo dữ liệu khác nhau cùng sync vào một repo project thì người sync sau xoá phần của người trước khỏi `AGENTS.md` và `.agentctx/memories/`. Người trước, ở lần sync kế, gặp `DRIFT` vì block đã bị ghi lại sau lần ghi cuối của máy mình (`sync` so block với hash lưu ở máy mình). Điều này xảy ra với bất kỳ ai hoặc máy nào khác ghi block, kể cả chính bạn dùng hai máy (Mac và Windows) cùng sync một project. Đã kiểm chứng bằng mô phỏng hai người, ngày 2026-12-04.
-- Khuyến nghị: mỗi project (hoặc team) có **một người duy trì** chạy sync vào repo project. Người khác muốn thêm memory cho team thì gửi cho người duy trì (PR hoặc yêu cầu) để họ thêm vào repo dữ liệu của họ, không tự sync vào repo project.
-- `shared` trong profile chỉ cho thêm instructions và skill chỉ đọc. Memories không dùng chung qua `shared`, nên chưa có cách để nhiều người cùng ghi memory team vào một kho chung.
-- Những người cùng sync vào một repo project nên dùng cùng phiên bản `agentctx`, vì phiên bản khác nhau render block khác nhau và tạo diff qua lại.
+- **Chủ block**: block do nguồn khác ghi bị từ chối (`OWNER`) và project được giữ nguyên, kể cả memories và skills. Người duy trì mới chạy `sync --takeover`.
+- **DRIFT tự kiểm**: block bị coi là sửa tay khi nội dung không khớp hash của chính nó. Không còn phụ thuộc máy hay người ghi, nên bạn dùng hai máy (Mac và Windows) cùng sync một project không bị báo nhầm. Kiểm tra này chạy trước mọi thao tác ghi: project đang `DRIFT` thì memories và skills của nó cũng không bị đụng.
+- **Memory có xuất xứ**: mỗi file sinh ra trong `.agentctx/memories/` mang `origin: <source>`. `sync` chỉ ghi lại hoặc xoá file có origin của mình. File không có origin (đồng nghiệp thêm tay hoặc qua PR) hoặc của nguồn khác được giữ lại và vẫn hiện trong index với nhãn `[nguồn khác]`. File trùng tên với origin khác báo `CONFLICT` và giữ bản kia (`--takeover` để ghi đè). File không có origin mà trùng tên với memory của bạn được coi là bản cũ của chính bạn và được thay.
+- **Đồng nghiệp đóng góp memory**: thêm một file `.md` vào `.agentctx/memories/<layer>/` bằng PR trong repo project. Người duy trì chạy `agentctx import <đường dẫn project>` để đưa các file không có origin vào `inbox/`, rồi `review approve`. Lần `sync` sau gắn `origin` cho nó.
+- **Skill** trong `.claude/skills` có marker ghi nguồn; skill do nguồn khác ghi không bị ghi đè hay xoá (trừ `--takeover`).
+- **Format**: block có `format` cao hơn tool đang chạy hiểu thì không bị ghi đè (`FORMAT`, hãy cập nhật tool). Cùng `format` thì sinh ra cùng byte, không có ngày giờ, nên mỗi lần sync lại không tạo diff.
 
-**Giới hạn đã biết**: khi `sync` gặp `DRIFT` ở file project, thư mục `.agentctx/memories/` vẫn bị ghi lại trước khi block bị từ chối cập nhật, nên hai thứ có thể lệch nhau cho tới khi chạy `sync --force`.
+Vẫn **không** có gộp nội dung: hai nguồn cùng ghi một memory thì giữ bản của nguồn đầu tiên. `shared` trong profile chỉ cho thêm instructions và skill chỉ đọc, memories không dùng chung qua `shared`.
 
 ## Hai repo: công cụ (repo này) và dữ liệu của bạn
 
@@ -69,7 +71,7 @@ uv run ~/code/agent-context/agentctx.py sync
 
 | Lệnh | Việc |
 | --- | --- |
-| `sync [--dry-run] [--agent X] [--force]` | Ghi managed block + skills + memories. Dừng nếu lint lỗi hoặc block bị sửa tay (`--force` để ghi đè) |
+| `sync [--dry-run] [--agent X] [--force] [--takeover]` | Ghi managed block + skills + memories. Dừng nếu lint lỗi. Một project bị bỏ qua khi block bị sửa tay (`--force` để ghi đè), do nguồn khác ghi (`--takeover`) hoặc có format mới hơn |
 | `status` | Block nào drift, inbox có bao nhiêu memory, skill `custom` nào lệch so với claude.ai |
 | `lint` | Frontmatter, secret, memory trùng, `review_by` quá hạn, nội dung gắn với một máy/mạng mà không nói rõ (xem "Máy và mạng") |
 | `project add [path...] --owner teams/T\|users/U` | Đăng ký repo vào `layers/<owner>/projects/<repo>/project.toml` |
@@ -79,6 +81,7 @@ uv run ~/code/agent-context/agentctx.py sync
 | `harvest` | Copy memory native của Claude (`~/.claude/projects/*/memory/*.md`) chưa có trong repo vào `inbox/` |
 | `review` | Liệt kê inbox kèm scope gợi ý (`⚠ scope?` khi lệch với `proposed_layer`) |
 | `review approve <slug>... [--to L]` / `review reject <slug>...` (hoặc `--all`) | Duyệt (chuyển sang `layers/<L>/memories/`, `--all` theo `proposed_layer`) hoặc xoá; slug bị reject ghi vào `inbox/.rejected` để `harvest` không kéo lại |
+| `import [path]` | Kéo memory không có `origin` trong `.agentctx/memories/` của một repo project (đồng nghiệp thêm tay) vào `inbox/` |
 | `import-claudeai [--to L]` | Copy skill `custom` từ `~/.claude/skills/synced/` vào repo (mặc định `users/<user>`) |
 | `mcp list [--agent X] [--project P] [--json]` | Liệt kê MCP server (env/header/token che thành `***`) |
 

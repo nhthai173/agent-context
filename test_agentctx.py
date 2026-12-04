@@ -243,7 +243,8 @@ assert "skill-drift" in buf.getvalue()
 (tmp / "profile.toml").write_text(f'user="me"\nrepo="{repo.as_posix()}"\nteams=["t"]\nscan=["{ws.as_posix()}"]\nwrite_user_level=false\n')
 assert A.main(["sync"]) == 0
 assert "global rule" not in claude.read_text() and "global rule" not in codex.read_text(), "write_user_level=false clears user-level files"
-assert f"{A.BEGIN}\n{A.END}" in claude.read_text() and codex.read_text() == f"{A.BEGIN}\n{A.END}\n", "block cleared, hand-written content around it kept"
+assert A.block_info(claude.read_text())["body"] == "" and A.block_info(codex.read_text())["body"] == "", "block cleared"
+assert codex.read_text().endswith(A.END + "\n") and "my own notes" in claude.read_text(), "hand-written content around it kept"
 assert (proj / "AGENTS.md").read_text().count("team rule") == 1, "project files keep writing regardless of write_user_level"
 with contextlib.redirect_stdout(io.StringIO()) as buf:
     A.main(["status"])
@@ -358,5 +359,126 @@ try:
 except BaseException:
     pass
 assert "SECRET-FACT-XYZ" not in logf.read_text(), "fact text never logged, only its length"
+
+# ---- one source per project: owner guard, stateless drift, origin stamping, import, skill provenance ----
+ws2 = tmp / "ws2"
+pj, pj2 = ws2 / "app", ws2 / "nested/app-2"          # two clones of the same project
+for d in (pj, pj2):
+    d.mkdir(parents=True)
+    git(d, "init", "-q"); git(d, "remote", "add", "origin", "https://github.com/acme/app.git")
+    git(d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i")
+OLD_BLOCK = "<!-- agentctx:begin (generated — đừng sửa tay, sửa trong agent-context) -->\nold body\n<!-- agentctx:end -->"
+(pj2 / "AGENTS.md").write_text("notes\n\n" + OLD_BLOCK + "\n", encoding="utf-8")
+
+PL = "layers/teams/acme/projects/app"
+def wr(base, rel, text):
+    f = base / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text, encoding="utf-8", newline="\n")
+def mem(n, d):
+    return f"---\nname: {n}\ndescription: {d}\ntype: project\n---\n{d}"
+def member(name, mems):
+    r = tmp / f"data-{name}"
+    wr(r, f"{PL}/project.toml", 'remote = "https://github.com/acme/app.git"\n')
+    for n in mems:
+        wr(r, f"{PL}/memories/{n}.md", mem(n, f"fact {n}"))
+    h = tmp / f"home-{name}"; h.mkdir(exist_ok=True)
+    prof = tmp / f"profile-{name}.toml"
+    prof.write_text(f'user="{name}"\nrepo="{r.as_posix()}"\nteams=["acme"]\nscan=["{ws2.as_posix()}"]\nagents=["claude"]\n')
+    return dict(repo=r, home=h, prof=prof)
+def run(m, *args, home=None):
+    h = home or m["home"]
+    os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(m["prof"]), str(h / ".agentctx")
+    A.HOME = h
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = A.main(list(args))
+    return rc, buf.getvalue()
+def snapshot():
+    return {p.relative_to(pj).as_posix(): p.read_bytes() for p in [pj / "AGENTS.md", *(pj / A.PROJ_MEM).rglob("*.md")]}
+
+alice, bob = member("alice", ["a1"]), member("bob", ["b1"])
+agp, pdir = pj / "AGENTS.md", pj / A.PROJ_MEM / "teams/acme/projects/app"
+
+# 1. self-hashing block with source + format, memory copies stamped with their origin, old block upgraded
+rc, out = run(alice, "sync"); assert rc == 0, out
+sid = (alice["repo"] / A.SOURCE_FILE).read_text().strip()
+info = A.block_info(agp.read_text(encoding="utf-8"))
+assert info["source"] == sid and info["format"] == A.FORMAT and info["hash"] == A.sha(info["body"]), "block carries source/format/hash"
+assert f"origin: {sid}" in (pdir / "a1.md").read_text(), "memory copy stamped with its origin"
+i2 = A.block_info((pj2 / "AGENTS.md").read_text(encoding="utf-8"))
+assert i2["source"] == sid and "notes" in (pj2 / "AGENTS.md").read_text(), "legacy block upgraded, text around it kept"
+git(pj, "add", "-A"); git(pj, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "alice")
+
+# 2. owner guard: another source is refused and the project is left exactly as it was
+before = snapshot()
+rc, out = run(bob, "sync"); assert rc == 1 and "OWNER" in out, out
+assert snapshot() == before, "refused project untouched (block and memories)"
+rc, out = run(bob, "sync", "--takeover"); assert rc == 0, out
+bsid = (bob["repo"] / A.SOURCE_FILE).read_text().strip()
+assert bsid != sid and A.block_info(agp.read_text(encoding="utf-8"))["source"] == bsid
+assert (pdir / "a1.md").exists(), "takeover does not delete the previous owner's memories"
+rc, out = run(alice, "sync"); assert rc == 1 and "OWNER" in out
+rc, out = run(alice, "sync", "--takeover"); assert rc == 0, out
+assert (pdir / "b1.md").exists() and "[nguồn khác]" in agp.read_text(encoding="utf-8"), "other source's memory kept and indexed"
+
+# 3. drift is stateless: a second machine of the same source sees no DRIFT
+home2 = tmp / "home-alice2"; home2.mkdir()
+rc, out = run(alice, "sync", home=home2); assert rc == 0 and "DRIFT" not in out, out
+
+# 4. DRIFT is decided before anything else is written; own stale memories go only after --force
+good = agp.read_text(encoding="utf-8")
+agp.write_text(good.replace("fact a1", "HAND EDIT"), encoding="utf-8")
+(alice["repo"] / f"{PL}/memories/a1.md").unlink()
+rc, out = run(alice, "sync"); assert rc == 1 and "DRIFT" in out
+assert (pdir / "a1.md").exists(), "on DRIFT the memory copy is not touched"
+rc, out = run(alice, "sync", "--force"); assert rc == 0 and not (pdir / "a1.md").exists(), "own removed memory deleted"
+assert (pdir / "b1.md").exists(), "someone else's memory survives"
+
+# 5. teammate adds a memory by hand/PR: kept, indexed, importable, stamped once adopted
+t1 = pdir / "t1.md"
+t1.write_text("---\nname: t1\ndescription: from mate\ntype: project\n---\nmate fact\n", encoding="utf-8")
+rc, out = run(alice, "sync"); assert rc == 0 and t1.exists()
+line = next(l for l in agp.read_text(encoding="utf-8").splitlines() if "[t1](" in l)
+assert "[nguồn khác]" in line, "origin-less memory stays visible to agents"
+rc, out = run(alice, "import", str(pj)); assert rc == 0 and "t1" in out, out
+inbox = (alice["repo"] / "inbox/t1.md").read_text(encoding="utf-8")
+assert "proposed_layer: teams/acme/projects/app" in inbox and "b1" not in out, "only origin-less files are imported"
+assert run(alice, "review", "approve", "t1")[0] == 0 and (alice["repo"] / f"{PL}/memories/t1.md").exists()
+rc, out = run(alice, "sync"); assert rc == 0
+line = next(l for l in agp.read_text(encoding="utf-8").splitlines() if "[t1](" in l)
+assert "[nguồn khác]" not in line and f"origin: {sid}" in t1.read_text(), "adopted memory is stamped and no longer foreign"
+
+# 6. a same-name file of another source is kept until --takeover
+x1 = pdir / "x1.md"
+x1.write_text("---\nname: x1\ndescription: theirs\ntype: project\norigin: zzz\n---\ntheirs\n", encoding="utf-8")
+wr(alice["repo"], f"{PL}/memories/x1.md", mem("x1", "mine"))
+rc, out = run(alice, "sync"); assert "CONFLICT" in out and "theirs" in x1.read_text(encoding="utf-8")
+rc, out = run(alice, "sync", "--takeover"); assert "mine" in x1.read_text(encoding="utf-8") and f"origin: {sid}" in x1.read_text(encoding="utf-8")
+
+# 7. skills: a same-name skill (and a stale one) marked by another source is left alone
+sk, old = pj / ".claude/skills/sk", pj / ".claude/skills/old"
+for d, body in ((sk, "theirs"), (old, "old")):
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(f"---\nname: {d.name}\ndescription: d\n---\n{body}\n", encoding="utf-8")
+    (d / A.MARK).write_text(json.dumps({"layer": "x", "hash": "dead", "source": "zzz"}))
+wr(alice["repo"], f"{PL}/skills/sk/SKILL.md", "---\nname: sk\ndescription: mine\n---\nmine\n")
+rc, out = run(alice, "sync")
+assert "theirs" in (sk / "SKILL.md").read_text(encoding="utf-8") and "của nguồn khác" in out and old.exists(), "foreign skills untouched"
+rc, out = run(alice, "sync", "--takeover"); assert "mine" in (sk / "SKILL.md").read_text(encoding="utf-8")
+
+# 8. a block with a newer format is not overwritten by an older tool
+keep = (pj2 / "AGENTS.md").read_text(encoding="utf-8")
+newer = keep.replace(f"format={A.FORMAT}", "format=99", 1)
+(pj2 / "AGENTS.md").write_text(newer, encoding="utf-8")
+rc, out = run(alice, "sync"); assert rc == 1 and "FORMAT" in out and (pj2 / "AGENTS.md").read_text(encoding="utf-8") == newer
+(pj2 / "AGENTS.md").write_text(keep, encoding="utf-8")
+
+# 9. rendering is deterministic: nothing changes on a repeated sync (no timestamps in committed files)
+rc, out = run(alice, "sync"); assert rc == 0
+files = [agp, pj / ".agentctx/viz.html", *pdir.glob("*.md")]
+b1 = [f.read_bytes() for f in files]
+rc, out = run(alice, "sync"); assert rc == 0 and [f.read_bytes() for f in files] == b1, "sync is idempotent byte for byte"
+
+os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(tmp / "profile.toml"), str(tmp / "home/.agentctx")
+A.HOME = tmp / "home"
 
 print("ok")

@@ -11,6 +11,7 @@ Thay đổi này có hai nhóm người đọc. Xem mục của bạn.
 2. **Layer máy** `layers/users/<user>/machines/<machine>/{instructions,skills,memories}`: chỉ nạp vào file user-level của đúng máy đó, không bao giờ vào file project. Dành cho thứ chỉ đúng với một máy (đường dẫn, công cụ cài trên máy, instance đang chạy).
 3. **Lint** bắt nội dung gắn với một máy hoặc mạng mà không nói rõ: `this Mac`, `/Users/<tên>`, `~/Desktop`, IP riêng thiếu `network:`. Chi tiết: README mục "Máy và mạng".
 4. File project (`AGENTS.md`) có thêm mục **"Môi trường"** với cùng quy tắc kiểm tra. Mục này không chứa dữ kiện của máy nào.
+5. **Một nguồn cho mỗi project**: block trong file sinh ra ghi `format`, `source` và `hash`; mỗi memory trong `.agentctx/memories/` mang `origin`. `sync` từ chối ghi đè block của nguồn khác (`sync --takeover` khi đổi người duy trì), không còn xoá memory của người khác, và `DRIFT` tự kiểm theo hash nên hai máy của cùng một người không báo nhầm. Chi tiết: README mục "Mục đích và mô hình chia sẻ".
 
 ## Bạn dùng `agentctx` với repo dữ liệu riêng
 
@@ -24,7 +25,14 @@ Lint chạy trên repo dữ liệu của bạn. Memory cũ có "this Mac" hay đ
    ```
 3. Xem lint nói gì: `uv run agentctx.py lint`. Sửa các dòng `ERROR` theo bảng dưới. Dòng `WARN` thì nên sửa nhưng không chặn.
 4. Xem trước: `uv run agentctx.py sync --dry-run`. Sẽ thấy `write` cho file user-level và cho `AGENTS.md` của từng project đã đăng ký (mục "Môi trường" mới).
-5. `uv run agentctx.py sync`, rồi commit các file sinh ra trong repo project như mọi lần.
+5. `uv run agentctx.py sync`. Lần đầu sync tạo file `.agentctx-source` trong repo dữ liệu của bạn: **commit file này** để các máy khác của bạn dùng cùng nguồn.
+6. Commit các file sinh ra trong repo project như mọi lần. Lần này diff lớn hơn thường lệ, một lần duy nhất: dòng đầu của block đổi (thêm `format`, `source`, `hash`) và mỗi file trong `.agentctx/memories/` có thêm dòng `origin:`.
+
+### Nhiều người cùng sync một project
+
+Trước đây người sync sau ghi đè người sync trước mà không báo. Giờ người thứ hai bị từ chối (`OWNER`). Hãy thống nhất ai là người duy trì mỗi project. Những người khác không cần sync vào repo project; họ gửi memory bằng PR vào `.agentctx/memories/<layer>/`, người duy trì chạy `agentctx import <đường dẫn project>` rồi `review approve`.
+
+Nếu trước đây hai người đã cùng sync vào một project, hai bên cần chọn một người duy trì; người còn lại chạy `agentctx import` để giữ lại memory của mình trước khi người kia `sync --takeover`.
 
 ### Bảng quy đổi
 
@@ -55,8 +63,10 @@ Lỗi `ERROR` ở trên thành `WARN`, `sync` không dừng. Dùng tạm trong l
 
 Không cần cài hay làm gì. Lần sync tới của người đang duy trì repo sẽ tạo diff trong:
 
-- `AGENTS.md`: thêm mục `## Môi trường` (quy tắc kiểm tra IP, đường dẫn trước khi dùng) và một số memory được viết lại cho độc lập với máy cụ thể (ví dụ nói "clone `edgelink`" thay vì một đường dẫn trên một máy).
-- `.agentctx/memories/...`: nội dung tương ứng.
+- `AGENTS.md`: thêm mục `## Môi trường` (quy tắc kiểm tra IP, đường dẫn trước khi dùng), dòng đầu của block có thêm `format`, `source`, `hash`, và một số memory được viết lại cho độc lập với máy cụ thể (ví dụ nói "clone `edgelink`" thay vì một đường dẫn trên một máy).
+- `.agentctx/memories/...`: nội dung tương ứng, mỗi file có thêm dòng `origin:` (id của nguồn đã sinh ra nó).
+
+Bạn muốn thêm một memory cho team? Thêm một file `.md` (có `name`, `description`, `type` trong frontmatter, không cần `origin`) vào `.agentctx/memories/<layer>/` bằng PR. Người duy trì sẽ nhập nó vào repo dữ liệu của họ; `sync` không xoá file của bạn trong lúc chờ.
 
 Hai thứ này được sinh ra, đừng sửa tay: sửa trong repo dữ liệu của người duy trì rồi sync lại.
 Memory của một máy cá nhân (layer máy) và dữ kiện như tên máy không bao giờ vào repo project.
