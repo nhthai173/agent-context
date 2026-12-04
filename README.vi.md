@@ -159,4 +159,8 @@ Mặc định tắt vì hook chạy lệnh tự động. Chỉ bật cho những
 
 ## Đóng góp
 
-Chạy `uv run tests/test_agentctx.py` (dùng thư mục home sandbox). Thay đổi người dùng thấy được cần một mục trong [CHANGELOG.md](CHANGELOG.md); thay đổi làm hỏng cấu hình cũ cần thêm một bước trong [docs/MIGRATION.md](docs/MIGRATION.md). Đừng đưa tên người, host hay đường dẫn cá nhân vào `layers/global` hoặc test.
+Chạy `uv run tests/test_agentctx.py` (dùng thư mục home sandbox). Thay đổi người dùng thấy được cần một mục trong [CHANGELOG.md](CHANGELOG.md); thay đổi làm hỏng cấu hình cũ cần thêm một bước trong [docs/MIGRATION.md](docs/MIGRATION.md). Đừng đưa tên người, host hay đường dẫn cá nhân vào `layers/global` hoặc test. Các hình trong `docs/img/` được sinh tự động: sửa `tools/gen_diagrams.py` rồi chạy `python tools/gen_diagrams.py`.
+
+## Giấy phép
+
+[MIT](LICENSE)

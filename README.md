@@ -159,4 +159,8 @@ Short versions here, the full rules in [docs/concepts.md](docs/concepts.md).
 
 ## Contributing
 
-Run `uv run tests/test_agentctx.py` (it uses a sandboxed home folder). User-visible changes get an entry in [CHANGELOG.md](CHANGELOG.md); changes that break existing setups also need a step in [docs/MIGRATION.md](docs/MIGRATION.md). Do not put personal names, hosts or paths in `layers/global` or in tests.
+Run `uv run tests/test_agentctx.py` (it uses a sandboxed home folder). User-visible changes get an entry in [CHANGELOG.md](CHANGELOG.md); changes that break existing setups also need a step in [docs/MIGRATION.md](docs/MIGRATION.md). Do not put personal names, hosts or paths in `layers/global` or in tests. The diagrams in `docs/img/` are generated: edit `tools/gen_diagrams.py` and run `python tools/gen_diagrams.py`.
+
+## License
+
+[MIT](LICENSE)
