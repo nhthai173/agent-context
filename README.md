@@ -67,9 +67,11 @@ Layer chia theo *ai/cái gì* (global, team, user, project). Trục thứ hai l�
 - **Header "Máy hiện tại"** ở đầu block user-level: tên máy, hệ điều hành, shell, mạng khai trong profile, kèm quy tắc "IP/đường dẫn trong memory thuộc về một máy hoặc mạng có tên; kiểm tra `hostname`, `ipconfig`/`ip route` trước khi dùng, không ở đúng mạng thì dùng DDNS hoặc lệnh dò tìm".
 - **Layer máy** `layers/users/<user>/machines/<machine>/{instructions,skills,memories}`: chỉ nạp vào file user-level của máy có `machine = "<machine>"` trong profile, ưu tiên cao nhất, và không bao giờ vào file project (không bị commit chung). Đặt ở đây những thứ như phiên bản công cụ cài trên máy, instance đang chạy, sự cố của riêng máy.
 - **Lint**:
-  - Ở layer dùng chung (global, team, `users/<u>/projects/`), `this Mac`/`máy này`/`my machine` hoặc đường dẫn `/Users/<tên>`, `C:\Users\`, `~/Desktop|Documents|Downloads` là ERROR (sync dừng). Ở layer `users/<u>` thường là WARN. Layer máy không bị kiểm tra.
+  - Ở layer dùng chung (global, team, `users/<u>/projects/`), `this Mac`/`on the Mac`/`máy này`/`my machine`/`this PC` hoặc đường dẫn `/Users/<tên>`, `C:\Users\`, `~/Desktop|Documents|Downloads` là ERROR (sync dừng). Ở layer `users/<u>` thường là WARN. Layer máy không bị kiểm tra.
   - IP riêng (`192.168.x.x`, `10.x`, `172.16-31.x`) mà thiếu field `network: <tên mạng>` trong frontmatter là WARN.
-  - Đường dẫn trong nội dung dùng chung nên viết bằng placeholder (`<workspace>`), nghĩa của nó ghi ở layer máy.
+  - Đường dẫn `/home/<user>` của server từ xa không bị tính. Nội dung team/project nên mô tả clone theo tên repo ("clone `edgelink`"), không dùng placeholder mà teammate hoặc cloud agent không biết nghĩa.
+  - `network:` hiện trong index memory (`[tên mạng] mô tả`) và trên tiêu đề instruction, để agent thấy. File project (AGENTS.md) có mục "Môi trường" với cùng quy tắc kiểm tra, không chứa dữ kiện của máy nào.
+  - `lint`/`sync` cảnh báo khi `machine` (mặc định hostname) không khớp thư mục nào trong `machines/`: layer máy khi đó không được nạp.
 
 `propose`/`remember` thay `this Mac` bằng tên máy và từ chối ghi vào layer dùng chung nếu nội dung gắn với máy (gợi ý `--to users/<user>/machines/<machine>`). `harvest` làm tương tự và đề xuất layer máy.
 

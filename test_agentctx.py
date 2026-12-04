@@ -310,8 +310,31 @@ except SystemExit as e:
 ns = argparse.Namespace(text="this Mac runs go2rtc", type="project", reason="r", to="users/me/machines/mbp", name=None, new=False)
 slug, _ = A.propose(ns, A.load_profile())
 assert 'machine "mbp" runs go2rtc' in (repo / f"inbox/{slug}.md").read_text(), "propose pins this Mac to its name"
-assert A.suggest_scope({"type": "project"}, "see /Users/me/x", A.load_profile()) == "users/me/machines/mbp"
 (repo / f"inbox/{slug}.md").unlink()
+
+# review fixes: regex holes/false positives, env rule in project files, network visible, machine layer warning
+assert A.env_issues(r"c:\users\bob\x", {}, "shared") and A.env_issues(r"%USERPROFILE%\x", {}, "shared"), "lowercase drive path, %USERPROFILE%"
+assert A.env_issues("on this PC", {}, "shared") and A.env_issues("100.100.1.2", {"network": ""}, "shared"), "this PC, Tailscale CGNAT"
+assert not A.env_issues("GET /api/Users/list and local machine advice", {}, "shared"), "no false positive on API paths / generic text"
+assert not A.env_issues("/home/ipc/edgelink on the IPC", {}, "shared"), "remote Linux home paths are fine"
+w("layers/teams/t/memories/net1.md", "---\nname: net1\ndescription: plc\ntype: project\nnetwork: plant\n---\nPLC at 192.168.7.9")
+w("layers/teams/t/projects/p/memories/net2.md", "---\nname: net2\ndescription: plc2\ntype: project\nnetwork: [plant, vpn]\n---\nbody")
+w("layers/users/me/instructions/h.md", "---\ntitle: Host\nnetwork: office\n---\nssh in")
+assert A.main(["sync"]) == 0
+assert "[plant] plc" in claude.read_text() or "[plant] plc" in (proj / "AGENTS.md").read_text(), "network shown in memory index"
+assert "[network: office]" in claude.read_text(), "network shown on instruction title"
+assert "[plant, vpn] plc2" in (proj / "AGENTS.md").read_text()
+ag = (proj / "AGENTS.md").read_text()
+assert "## Môi trường" in ag and "Kiểm tra `hostname`" in ag and "machine:" not in ag, "project files carry the static rule, no machine facts"
+(repo / "layers/users/me/machines/other").rename(repo / "layers/users/me/machines/zzz")
+(repo / "layers/users/me/machines/mbp").rename(repo / "layers/users/me/machines/yyy")
+with contextlib.redirect_stdout(io.StringIO()) as b:
+    A.main(["lint"])
+assert "WARN   machine 'mbp'" in b.getvalue() and "yyy, zzz" in b.getvalue(), "warns when machine matches no machine layer"
+(repo / "layers/users/me/machines/yyy").rename(repo / "layers/users/me/machines/mbp")
+(repo / "layers/users/me/machines/zzz").rename(repo / "layers/users/me/machines/other")
+assert A.suggest_scope({"type": "project"}, "this Mac runs it", A.load_profile()) == "users/me/machines/mbp"
+assert A.suggest_scope({"type": "project"}, "see /Users/me/x", A.load_profile()) != "users/me/machines/mbp", "a stray path alone does not hide a memory from the team"
 
 # log mỗi lệnh gọi: ghi dòng JSON, không lộ nội dung text
 A.main(["lint"])
