@@ -1,11 +1,11 @@
 # agent-context: làm việc trong repo này
 
-Cách dùng: [README.md](README.md). Mô hình chia sẻ (đọc mục "Mục đích và mô hình chia sẻ" trước khi suy đoán):
+Cách dùng: [README.md](README.md). Mô hình chia sẻ (đọc [docs/concepts.vi.md](docs/concepts.vi.md) mục "Mô hình chia sẻ" trước khi suy đoán):
 
 - Repo này (công khai) là công cụ + `layers/global`. Memories, layer user/team và đăng ký project nằm ở **repo dữ liệu riêng của từng người**, không dùng chung giữa các người.
 - Đồng nghiệp nhận nội dung team qua file sinh ra **commit trong repo project** (`AGENTS.md`, `.agentctx/memories/`), không qua repo dữ liệu và không cần cài `agentctx`.
 - Mỗi project có một nguồn (người duy trì). Block ghi `source`/`format`/`hash`; memory sinh ra mang `origin`. `sync` từ chối block của nguồn khác (`OWNER`, `--takeover` để nhận quyền), chỉ xoá/ghi lại file có origin của mình, giữ file không origin hoặc của nguồn khác (nhãn `[nguồn khác]`), và `import <path>` đưa file không origin vào inbox. Nội dung của hai nguồn không tự gộp.
-- Ba loại phiên bản khác nhau (README "Phiên bản"): schema repo dữ liệu (`agentctx.toml`, `agentctx migrate`), format file sinh ra (`format=` trong block), phiên bản tool. Đừng nhầm.
+- Ba loại phiên bản khác nhau ([docs/concepts.vi.md](docs/concepts.vi.md#phiên-bản)): schema repo dữ liệu (`agentctx.toml`, `agentctx migrate`), format file sinh ra (`format=` trong block), phiên bản tool. Đừng nhầm.
 - Layer máy (`users/<u>/machines/<m>`) và layer user không bao giờ vào repo project.
 - Chưa chắc người dùng dùng mô hình nào (repo dữ liệu chung hay riêng, ai là người duy trì): hỏi, đừng đoán.
 
@@ -19,18 +19,18 @@ Cách dùng: [README.md](README.md). Mô hình chia sẻ (đọc mục "Mục đ
 | Nội dung có lỗi / secret không | `uv run agentctx.py lint` |
 | Sẽ ghi gì ra máy | `uv run agentctx.py sync --dry-run` |
 
-- Chạy file bằng `uv run agentctx.py` hoặc `uv run test_agentctx.py` (script header ép Python ≥3.11).
+- Chạy file bằng `uv run agentctx.py` hoặc `uv run tests/test_agentctx.py` (script header ép Python ≥3.11).
   `uv run python -c "import agentctx"` sẽ lấy Python hệ thống và lỗi `tomllib`.
 - Thiếu lệnh cho việc đang làm tay lần thứ hai thì thêm subcommand vào `agentctx.py` kèm assert trong
-  `test_agentctx.py`, đừng lặp lại shell.
+  `tests/test_agentctx.py`, đừng lặp lại shell.
 - `sync` không dry-run ghi vào `~/.claude`, `~/.codex` và các repo project: hỏi người dùng trước. Ngoại lệ: `remember` tự
   approve + commit file memory + `sync` không hỏi (giống native memory của harness), người dùng review qua `git log`.
 
 ## Test
 
-`uv run test_agentctx.py` — chạy trong HOME sandbox, an toàn. Mọi thay đổi logic phải có assert ở đây.
+`uv run tests/test_agentctx.py` — chạy trong HOME sandbox, an toàn. Mọi thay đổi logic phải có assert ở đây.
 
-`uv run bench_remember.py [reps] [arms] [base_ref]` — A/B chi phí ghi memory (native vs `remember`) bằng `claude -p` trong sandbox; chạy lại khi sửa block `propose-memory.md` hoặc output của `remember`. Tốn token thật (~$0.06/run).
+`uv run tools/bench_remember.py [reps] [arms] [base_ref]` — A/B chi phí ghi memory (native vs `remember`) bằng `claude -p` trong sandbox; chạy lại khi sửa block `propose-memory.md` hoặc output của `remember`. Tốn token thật (~$0.06/run).
 
 ## Secrets
 

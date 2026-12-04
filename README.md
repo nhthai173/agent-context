@@ -1,144 +1,162 @@
 # agent-context
 
-Kho instructions / skills / memories dùng chung cho Claude Code và Codex. Script `agentctx.py` (chỉ dùng stdlib, chạy bằng `uv run`) render nội dung đó ra định dạng riêng của từng agent.
+Write your coding agent's rules, skills and memories once, as plain Markdown, and render them into Claude Code and Codex on every machine and into your project repos.
 
-## Mục đích và mô hình chia sẻ
+**English** | [Tiếng Việt](README.vi.md)
 
-**Mục đích**: viết tri thức cho agent (quy tắc làm việc, skill, memory) một lần, ở một nơi, để Claude Code và Codex trên mọi máy, và agent chạy trên cloud, đều có cùng context. `agentctx` chỉ render nội dung đó ra định dạng riêng của từng agent; nó không phải dịch vụ chạy nền và không có máy chủ.
+`agentctx` is a single Python script (standard library only). There is no server and no background process: you run `agentctx sync` and it writes the files each agent reads.
 
-**Cái gì của ai**
+## How it works
 
-| | Repo công cụ (`agent-context`, công khai) | Repo dữ liệu (của riêng mỗi người, nên để private) |
-| --- | --- | --- |
-| Chứa | `agentctx.py`, `layers/global` (instructions và skill dùng chung) | `layers/users/<tôi>`, `layers/teams/<team>`, đăng ký project, `inbox/`, memories |
-| Ai thấy | Mọi người | Chỉ chủ repo. Riêng layer team và project được xuất ra repo project khi sync, nên ai đọc được repo project đều đọc được phần đó |
-| Nguồn của memory (`propose`/`remember` ghi vào) | Không bao giờ | Có, đây là nguồn duy nhất. Bản sinh ra thì `sync` ghi thêm vào `~/.agentctx/rendered` và vào repo project |
+Your content lives in **layers**, folders of Markdown files. `sync` merges the layers that apply and renders them in each agent's own format.
 
-**Nội dung đi tới đâu**
+![Layers are merged by agentctx sync into files on your machine and in project repos](docs/img/layers-flow.svg)
 
-- **Máy của bạn**: block trong `~/.claude/CLAUDE.md` (và `~/.codex/AGENTS.md`) gồm global + user + layer máy; skill vào `~/.claude/skills`, `~/.agents/skills`.
-- **Repo project**: `AGENTS.md` (block sinh ra), `CLAUDE.md` (`@AGENTS.md`), `.agentctx/memories/`, `.claude/skills`. Instructions và memories của layer team (owner của project) và layer project đi vào đây; `.claude/skills` chỉ nhận skill của layer project. Layer global, user và máy thì không (trừ quy tắc "Môi trường", là văn bản chung do tool chèn). Các file này **được commit**.
-- **Đồng nghiệp** nhận instructions và memories của team qua repo project bằng git, không cần cài `agentctx`. Skill của layer team không vào repo project: chỉ người chạy `agentctx` có `teams = [...]` trong profile mới có chúng ở `~/.claude/skills`; Codex không nhận skill project. Người cài `agentctx` còn có global và layer của chính họ.
-
-**Giả định quan trọng: mỗi project có một nguồn sự thật (một người duy trì).** Block trong `AGENTS.md` và `.agentctx/memories/` là file sinh ra từ repo dữ liệu của *người chạy sync*. Mỗi repo dữ liệu có một id nguồn ngẫu nhiên trong file `agentctx.toml` (sync tạo lần đầu; **commit file này** để mọi máy của bạn dùng chung một nguồn). Block ghi `format`, `source` và `hash` của chính nó, và `sync` làm theo các quy tắc sau:
-
-- **Chủ block**: block do nguồn khác ghi bị từ chối (`OWNER`) và project được giữ nguyên, kể cả memories và skills. Người duy trì mới chạy `sync --takeover`.
-- **DRIFT tự kiểm**: block bị coi là sửa tay khi nội dung không khớp hash của chính nó. Không còn phụ thuộc máy hay người ghi, nên bạn dùng hai máy (Mac và Windows) cùng sync một project không bị báo nhầm. Kiểm tra này chạy trước mọi thao tác ghi: project đang `DRIFT` thì memories và skills của nó cũng không bị đụng.
-- **Memory có xuất xứ**: mỗi file sinh ra trong `.agentctx/memories/` mang `origin: <source>`. `sync` chỉ ghi lại hoặc xoá file có origin của mình. File không có origin (đồng nghiệp thêm tay hoặc qua PR) hoặc của nguồn khác được giữ lại và vẫn hiện trong index với nhãn `[nguồn khác]`. File trùng tên với origin khác báo `CONFLICT` và giữ bản kia (`--takeover` để ghi đè). File không có origin mà trùng tên với memory của bạn được coi là bản cũ của chính bạn và được thay.
-- **Đồng nghiệp đóng góp memory**: thêm một file `.md` vào `.agentctx/memories/<layer>/` bằng PR trong repo project. Người duy trì chạy `agentctx import <đường dẫn project>` để đưa các file không có origin vào `inbox/`, rồi `review approve`. Lần `sync` sau gắn `origin` cho nó.
-- **Skill** trong `.claude/skills` có marker ghi nguồn; skill do nguồn khác ghi không bị ghi đè hay xoá (trừ `--takeover`).
-- **Format**: block có `format` cao hơn tool đang chạy hiểu thì không bị ghi đè (`FORMAT`, hãy cập nhật tool). Cùng `format` thì sinh ra cùng byte, không có ngày giờ, nên mỗi lần sync lại không tạo diff.
-
-Vẫn **không** có gộp nội dung: hai nguồn cùng ghi một memory thì giữ bản của nguồn đầu tiên. `shared` trong profile chỉ cho thêm instructions và skill chỉ đọc, memories không dùng chung qua `shared`.
-
-## Phiên bản: ba thứ khác nhau
-
-| Thứ | Nằm ở đâu | Cho biết gì | Khi nào đổi |
-| --- | --- | --- | --- |
-| **Schema** | `agentctx.toml` trong repo dữ liệu (`schema = N`) | Cấu trúc repo dữ liệu: layer, field frontmatter (`network`, `review_by`, `origin`...), `project.toml` | Khi cách tổ chức repo dữ liệu đổi |
-| **Format** | Dòng đầu của block sinh ra (`format=N`) | Hình dạng file sinh ra trong repo project (block, `.agentctx/memories`) | Khi file sinh ra đổi hình dạng |
-| **Phiên bản tool** | `VERSION` trong `agentctx.py`, tag `vX.Y.Z` | Mã `agentctx.py` đang chạy (`agentctx --version`) | Mỗi lần phát hành; trước 1.0, tăng minor là có thay đổi gây gián đoạn |
-
-Schema hiện tại là **2** (schema 1: repo dữ liệu chưa có `agentctx.toml`; schema 2 thêm layer máy, `network:`, `origin`). Quy tắc:
-
-- Repo dữ liệu có schema **mới hơn** tool hiểu: `sync` từ chối và nhắc cập nhật tool. Không ghi gì.
-- Schema **cũ hơn**: `sync`, `lint`, `status` cảnh báo; chạy `agentctx migrate` để nâng (có `--dry-run`). Migrate không sửa nội dung có sẵn của bạn: nó chạy từng bước từ schema hiện tại lên schema của tool rồi ghi `schema` mới vào `agentctx.toml`. `lint` cho biết chỗ nên chỉnh.
-- Repo dữ liệu mới, chưa có thư mục `layers/`, bắt đầu ở schema hiện tại. Repo đã có `layers/` mà chưa có `agentctx.toml` được coi là schema 1.
-- Một file sinh ra có `format` cao hơn tool hiểu thì không bị ghi đè (`FORMAT`).
-
-### Biết khi có bản mới
-
-`sync` và `status` in một dòng khi repo công cụ có tag mới hơn, ví dụ `agentctx 0.3.0 có bản mới (đang dùng 0.2.0, có BREAKING): xem agentctx changelog`. Chi tiết:
-
-- Tối đa một lần một ngày (kết quả lưu trong `~/.agentctx/state.json`), bằng `git ls-remote --tags` với giới hạn 3 giây; offline thì im lặng. Tắt bằng `update_check = false` trong profile hoặc biến môi trường `AGENTCTX_NO_UPDATE_CHECK=1`.
-- `agentctx changelog [--since V]` hiện các mục CHANGELOG mới hơn, dòng `BREAKING:` đứng đầu.
-- Không có gì tự cập nhật: không tự pull, không tự chạy mã mới, không tự sync. Cập nhật đổi cả mã lẫn `layers/global` (nội dung đi thẳng vào prompt của agent), nên bạn duyệt `git log` và `git diff -- layers/global` trước khi `git pull --ff-only`, rồi `sync --dry-run`.
-- Agent đọc được dòng thông báo trong output và báo lại cho bạn nhờ `layers/global/instructions/agentctx-updates.md`; agent không tự kiểm tra và không tự cập nhật.
-
-## Hai repo: công cụ (repo này) và dữ liệu của bạn
-
-Repo này chỉ chứa công cụ và `layers/global` (skill + instructions dùng chung). **Memories, instructions cá nhân và project của bạn nằm ở một repo riêng** (nên để private). Đừng bỏ qua bước này: nếu không khai `repo` trong profile, `agentctx` mặc định ghi memory vào chính bản clone này, tức vào repo public.
-
-## Cài đặt
-
-```bash
-git clone https://github.com/nhthai173/agent-context.git ~/code/agent-context   # công cụ (repo này)
-mkdir ~/code/my-context-data && git -C ~/code/my-context-data init              # dữ liệu riêng của bạn
+```
+layers/
+  global/                 shared defaults (ships with this repo)
+  teams/<team>/           a team's rules and memories
+  users/<you>/            yours
+  users/<you>/machines/<machine>/   only for one computer
+  teams/<team>/projects/<repo>/     one project
 ```
 
-Tạo `~/.agentctx/profile.toml`, rồi xem trước và chạy sync:
+Each layer can hold `instructions/`, `skills/`, `memories/` and (for user-level layers) `hooks/`. When layers disagree, the narrower one wins: machine over user over team over global.
 
-```bash
-uv run ~/code/agent-context/agentctx.py sync --dry-run
-uv run ~/code/agent-context/agentctx.py sync
-```
-
-## Dùng
-
-1. `~/.agentctx/profile.toml` (không commit):
-   ```toml
-   user = "me"
-   repo = "~/code/my-context-data"          # repo riêng của bạn: memories, inbox, users/, teams/ (nơi duy nhất được ghi)
-   shared = ["~/code/agent-context"]        # repo công cụ này: layers/global dùng chung, chỉ đọc
-   agents = ["claude", "codex"]
-   teams = ["acme"]          # skill của team này được cài ở user-level
-   scan = ["~/Desktop"]          # tìm checkout của project đã đăng ký (sâu 2 cấp)
-   write_user_level = true       # false = sync chỉ đọc, không ghi ~/.claude/CLAUDE.md hay ~/.codex/AGENTS.md
-   # update_check = false       # tắt thông báo bản mới
-   machine = "me-laptop"         # tên máy này (mặc định: hostname); chọn layer users/<user>/machines/<machine>/
-   networks = ["home", "acme-office"]   # mạng máy này hay ở, chỉ hiện trong mục "Máy hiện tại"
-   # strict_env = false           # tạm thời: lỗi máy/đường dẫn của lint chỉ cảnh báo (xem MIGRATION.md)
-   ```
-2. Đăng ký project (nhận diện bằng git remote, mọi clone/worktree đều khớp):
-   `uv run agentctx.py project add ~/Desktop/acme/app --owner teams/acme`
-3. Thêm nội dung vào `layers/<layer>/{instructions,skills,memories}/` (repo dữ liệu riêng chứa layer của bạn; repo này chỉ giữ `layers/global`).
-4. `uv run agentctx.py sync --dry-run`, rồi `uv run agentctx.py sync`. Commit file sinh ra trong repo project.
-
-| Lệnh | Việc |
+| Output | Receives |
 | --- | --- |
-| `sync [--dry-run] [--agent X] [--force] [--takeover]` | Ghi managed block + skills + memories. Dừng nếu lint lỗi. Một project bị bỏ qua khi block bị sửa tay (`--force` để ghi đè), do nguồn khác ghi (`--takeover`) hoặc có format mới hơn |
-| `status` | Block nào drift, inbox có bao nhiêu memory, skill `custom` nào lệch so với claude.ai |
-| `lint` | Frontmatter, secret, memory trùng, `review_by` quá hạn, nội dung gắn với một máy/mạng mà không nói rõ (xem "Máy và mạng") |
-| `project add [path...] --owner teams/T\|users/U` | Đăng ký repo vào `layers/<owner>/projects/<repo>/project.toml` |
-| `project list [--registered]` | Repo git trong `scan`: layer đã đăng ký, có `CLAUDE.md`(`C@` = đã import AGENTS.md)/`AGENTS.md` chưa |
-| `propose --to L --type T --reason R "text"` | Tạo memory trong `inbox/` |
-| `remember --to L --type T --reason R "text" [--name slug \| --new]` | Agent tự ghi: approve + commit riêng file memory + `sync`, không hỏi. Gần trùng (≥0.3) thì exit 2 kèm `similar:`, gộp bằng `--name`. Review qua `git log`. Một lần chỉ một `remember` (khoá `.remember.lock`); kẻ đến sau chờ ≤15s rồi exit 3 (`BUSY`, chưa ghi gì) |
-| `harvest` | Copy memory native của Claude (`~/.claude/projects/*/memory/*.md`) chưa có trong repo vào `inbox/` |
-| `review` | Liệt kê inbox kèm scope gợi ý (`⚠ scope?` khi lệch với `proposed_layer`) |
-| `review approve <slug>... [--to L]` / `review reject <slug>...` (hoặc `--all`) | Duyệt (chuyển sang `layers/<L>/memories/`, `--all` theo `proposed_layer`) hoặc xoá; slug bị reject ghi vào `inbox/.rejected` để `harvest` không kéo lại |
-| `changelog [--since V]` | Các mục CHANGELOG mới hơn phiên bản đang chạy (đọc từ tag mới nhất), `BREAKING:` đứng đầu |
-| `migrate [--dry-run]` | Nâng repo dữ liệu lên schema hiện tại của tool |
-| `import [path]` | Kéo memory không có `origin` trong `.agentctx/memories/` của một repo project (đồng nghiệp thêm tay) vào `inbox/` |
-| `import-claudeai [--to L]` | Copy skill `custom` từ `~/.claude/skills/synced/` vào repo (mặc định `users/<user>`) |
-| `mcp list [--agent X] [--project P] [--json]` | Liệt kê MCP server (env/header/token che thành `***`) |
+| `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` (a generated block) | global + user + machine layers |
+| `~/.claude/skills`, `~/.agents/skills` | skills from global, your teams, user and machine layers |
+| A project's `AGENTS.md`, `.agentctx/memories/`, `.claude/skills` | the project's team layer and project layer. These files are meant to be committed, so teammates get them through git without installing anything |
 
-Secret: không ghi vào repo; lưu bằng `uvx keyring set <service> <user>` (Keychain / Windows Credential Manager / Secret Service), tham chiếu bằng `uvx keyring get <service> <user>`.
+### Two repositories
 
-Test: `uv run test_agentctx.py`. Chưa làm: xác minh path skills Codex, chạy thử trên Windows/Linux, sync MCP.
+![The public tool repo and your private data repo, with agentctx reading both and writing only the data repo](docs/img/two-repos.svg)
 
-Hook PreCompact nhắc agent chạy `remember` trước khi context bị nén: `layers/global/hooks/precompact-propose-memory.json` có snippet, merge key `PreCompact` vào `~/.claude/settings.json` `hooks`. `sync` không tự áp (hook chưa phải loại nội dung của layer).
+| | Tool repo (this one, public) | Data repo (yours, keep it private) |
+| --- | --- | --- |
+| Holds | `agentctx.py` and `layers/global` | your user, team and project layers, the memory inbox |
+| Written by `agentctx` | never | always |
 
-## Máy và mạng
+**Never skip the data repo.** If `repo` is not set in your profile, memories are written into the public clone of this repo.
 
-Đang cập nhật từ bản cũ? Xem [MIGRATION.md](MIGRATION.md).
+## Requirements
 
-Layer chia theo *ai/cái gì* (global, team, user, project). Trục thứ hai là *môi trường chạy*: máy nào, mạng nào. Có ba cơ chế:
+- Python 3.11 or newer and `git`
+- [`uv`](https://docs.astral.sh/uv/) is optional. Without it, run `python agentctx.py ...` instead of `uv run agentctx.py ...`.
+- Claude Code and/or Codex. Those are the only agents supported today.
 
-- **Header "Máy hiện tại"** ở đầu block user-level: tên máy, hệ điều hành, shell, mạng khai trong profile, kèm quy tắc "IP/đường dẫn trong memory thuộc về một máy hoặc mạng có tên; kiểm tra `hostname`, `ipconfig`/`ip route` trước khi dùng, không ở đúng mạng thì dùng DDNS hoặc lệnh dò tìm".
-- **Layer máy** `layers/users/<user>/machines/<machine>/{instructions,skills,memories}`: chỉ nạp vào file user-level của máy có `machine = "<machine>"` trong profile, ưu tiên cao nhất, và không bao giờ vào file project (không bị commit chung). Đặt ở đây những thứ như phiên bản công cụ cài trên máy, instance đang chạy, sự cố của riêng máy.
-- **Lint**:
-  - Ở layer dùng chung (global, team, `users/<u>/projects/`), `this Mac`/`on the Mac`/`máy này`/`my machine`/`this PC` hoặc đường dẫn `/Users/<tên>`, `C:\Users\`, `~/Desktop|Documents|Downloads` là ERROR (sync dừng). Ở layer `users/<u>` thường là WARN. Layer máy không bị kiểm tra.
-  - IP riêng (`192.168.x.x`, `10.x`, `172.16-31.x`) mà thiếu field `network: <tên mạng>` trong frontmatter là WARN.
-  - Đường dẫn `/home/<user>` của server từ xa không bị tính. Nội dung team/project nên mô tả clone theo tên repo ("clone `edgelink`"), không dùng placeholder mà teammate hoặc cloud agent không biết nghĩa.
-  - `network:` hiện trong index memory (`[tên mạng] mô tả`) và trên tiêu đề instruction, để agent thấy. File project (AGENTS.md) có mục "Môi trường" với cùng quy tắc kiểm tra, không chứa dữ kiện của máy nào.
-  - `lint`/`sync` cảnh báo khi `machine` (mặc định hostname) không khớp thư mục nào trong `machines/`: layer máy khi đó không được nạp.
+## Quickstart
 
-`propose`/`remember` thay `this Mac` bằng tên máy và từ chối ghi vào layer dùng chung nếu nội dung gắn với máy (gợi ý `--to users/<user>/machines/<machine>`). `harvest` làm tương tự và đề xuất layer máy.
+On a new machine:
 
-## Windows
+```bash
+git clone https://github.com/nhthai173/agent-context.git ~/code/agent-context
+uv run ~/code/agent-context/agentctx.py init --repo ~/code/my-context-data --create --user me --machine my-pc --dry-run
+```
 
-Đã chạy `test_agentctx.py` trên Windows 11 (Python 3.13, Git for Windows) và pass. Lưu ý:
+![The five steps of agentctx init](docs/img/init-flow.svg)
 
-- Trong `profile.toml` viết đường dẫn bằng dấu `/` hoặc dấu nháy đơn (`'C:\Users\me\data'`). Dấu `\` trong nháy kép bị TOML hiểu là escape và báo lỗi.
-- Nhập memory gốc của Claude (`import`) chưa hỗ trợ đường dẫn có ổ đĩa; các lệnh còn lại không bị ảnh hưởng.
-- Chưa có `uv` thì chạy thẳng `python agentctx.py ...` (chỉ cần Python >= 3.11).
+Drop `--dry-run` to apply. `init`:
+
+1. Creates your data repo (`--create`), clones one (`--repo <git-url>`) or uses an existing folder. `--gh-create <name>` also creates a private GitHub repo and pushes.
+2. Writes `~/.agentctx/profile.toml` and your machine layer.
+3. Installs an `agentctx` shim in `~/.local/bin`. It warns if that folder is not on your `PATH` and never edits your shell or registry.
+4. Runs `sync`.
+5. With `--hooks`, turns on hook merging (see [Hooks](#hooks)).
+
+`init` does not commit anything. Commit and push your data repo so your other machines share it. If you work with Claude Code, you can also just say "install agent-context" and the bundled `agentctx-install` skill asks the questions and runs `init` for you.
+
+After `init`, the shim means you can type `agentctx ...`. `uv run <path>/agentctx.py ...` is the same thing.
+
+## Daily use
+
+```bash
+agentctx project add ~/work/app --owner teams/acme   # register a project by its git remote
+# add Markdown under layers/<layer>/{instructions,skills,memories}/ in your data repo
+agentctx sync --dry-run
+agentctx sync
+```
+
+Then commit the files `sync` wrote inside the project repo. A project is recognised by its git remote, so every clone and worktree matches.
+
+Agents can save things they learn: `agentctx remember --to <layer> --type <user|feedback|project|reference> --reason "<why>" "<fact>"` writes a memory, commits it to the data repo and syncs, without asking. Use `propose` to put it in `inbox/` for review instead.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `init` | Set up a new machine: profile, machine layer, shim, sync. Flags: `--repo`, `--create`, `--gh-create`, `--user`, `--machine`, `--network`, `--team`, `--agents`, `--hooks`, `--no-shim`, `--force`, `--dry-run` |
+| `sync [--dry-run] [--agent X] [--force] [--takeover]` | Render layers into agent files, skills and project files. Stops on lint errors. Skips a project whose block was edited by hand (`--force`), written by another source (`--takeover`) or has a newer format |
+| `status` | Which generated blocks drifted, how many memories wait in the inbox |
+| `lint` | Check frontmatter, secrets, duplicate memories, overdue `review_by`, and content tied to one machine or network |
+| `project add <path>... --owner teams/T\|users/U`, `project list` | Register repos; list repos found under `scan` |
+| `propose`, `remember` | Add a memory to the inbox, or save it straight away |
+| `review`, `review approve <slug>... [--to L]`, `review reject <slug>...` | Work through the inbox |
+| `harvest` | Copy Claude's native memories that are not in your data repo into the inbox |
+| `import [path]` | Pull memory files a teammate added by hand to a project's `.agentctx/memories/` into the inbox |
+| `import-claudeai [--to L]` | Copy custom skills from `~/.claude/skills/synced/` into the data repo |
+| `mcp list [--agent X] [--project P] [--json]` | List MCP servers, with env, header and token values masked. MCP is read-only: sync does not manage it |
+| `viz [-o FILE] [--open]` | Build all memories into one HTML page |
+| `migrate [--dry-run]` | Upgrade the data repo to the tool's schema |
+| `changelog [--since V]` | Changes newer than the running version, `BREAKING:` first |
+
+Every call is logged to `~/.agentctx/log.jsonl` (arguments and lengths, never the memory text).
+
+## Configuration
+
+`~/.agentctx/profile.toml` is local to the machine and is not committed.
+
+```toml
+user = "me"
+repo = "~/code/my-context-data"            # your data repo: the only place agentctx writes
+shared = ["~/code/agent-context"]          # read-only repos that add layers (this repo supplies layers/global)
+agents = ["claude", "codex"]
+teams = ["acme"]                           # team skills are installed at user level
+machine = "my-pc"                          # selects layers/users/<user>/machines/<machine>/; default: hostname
+networks = ["home", "office"]              # networks this machine is usually on; shown in the generated header only
+scan = ["~/work"]                          # where to look for checkouts of registered projects (two levels deep)
+hooks = false                              # true: sync merges layer hooks into ~/.claude/settings.json
+write_user_level = true                    # false: sync never touches ~/.claude or ~/.codex
+# update_check = false                     # silence the "new version" notice
+# strict_env = false                       # temporarily downgrade machine/path lint errors to warnings
+```
+
+Secrets never go in the data repo. Keep them in the OS keyring (`uvx keyring set <service> <user>`, `uvx keyring get <service> <user>`) and reference them by name.
+
+## Hooks
+
+A layer can ship Claude Code hooks as `hooks/*.json` (user-level layers only: global, user, machine). With `hooks = true`, `sync` merges them into `~/.claude/settings.json`: it adds handlers that are not there yet, keeps your own hooks, saves a backup as `settings.json.agentctx.bak`, refuses to touch a file that is not valid JSON, and removes only the handlers it added when a layer drops them.
+
+It is off by default because hooks run commands automatically. Turn it on only for repos you trust. The bundled `precompact-propose-memory.json` reminds the agent to run `remember` before its context is compacted.
+
+## Concepts
+
+Short versions here, the full rules in [docs/concepts.md](docs/concepts.md).
+
+- **One source per project.** The generated block in a project's `AGENTS.md` comes from the data repo of whoever ran `sync`. Another source's block is refused (`OWNER`) unless the new maintainer runs `sync --takeover`. A block edited by hand is reported as `DRIFT`.
+- **Memories and the inbox.** Memories are Markdown files with frontmatter. New ones land in `inbox/` and move into a layer when you approve them. Generated copies carry an `origin` so `sync` only rewrites its own.
+- **Machine and network.** Layers are split by who and what; the second axis is where you run. The generated user-level block starts with a "current machine" header. The machine layer holds facts about one computer. Lint rejects `this Mac`, home-folder paths and private IPs without a `network:` field in shared layers.
+- **Three versions.** The data repo has a `schema`, generated files have a `format`, and the tool has a version. They change independently. See [docs/concepts.md](docs/concepts.md#versions).
+
+## Updating
+
+`sync` and `status` print a line when this repo has a newer tag. The check runs at most once a day, times out after three seconds, stays silent offline, and can be turned off (`update_check = false` or `AGENTCTX_NO_UPDATE_CHECK=1`). Nothing updates itself: the update changes both the code and `layers/global`, which goes straight into your agents' prompts. Read `agentctx changelog`, then `git log` and `git diff -- layers/global`, then `git pull --ff-only` and `agentctx sync --dry-run`. Upgrading from an older version: [docs/MIGRATION.md](docs/MIGRATION.md).
+
+## Platform notes
+
+- The test suite passes on Windows 11 (Python 3.13, Git for Windows). Linux and macOS have not been run through it yet.
+- In `profile.toml` write Windows paths with `/` or in single quotes (`'C:\Users\me\data'`). A backslash inside double quotes is a TOML escape.
+- `harvest` cannot decode project paths that start with a drive letter yet. The other commands are not affected.
+- Generated headings, labels and CLI messages are in Vietnamese today.
+
+## Troubleshooting
+
+- **`sync` stops with a lint error.** Run `agentctx lint`. Machine- or path-specific text in a shared layer is an error: move it to your machine layer.
+- **Machine layer is not loaded.** `machine` (default: your hostname) must match a folder under `machines/`. `lint` warns when it does not.
+- **A project is skipped.** `DRIFT`: its block was edited by hand (`--force` overwrites). `OWNER`: another source wrote it (`--takeover`). `FORMAT`: it was written by a newer tool, so update.
+- **`remember` exits 3 (`BUSY`).** Another `remember` holds the lock; nothing was written, retry.
+
+## Contributing
+
+Run `uv run tests/test_agentctx.py` (it uses a sandboxed home folder). User-visible changes get an entry in [CHANGELOG.md](CHANGELOG.md); changes that break existing setups also need a step in [docs/MIGRATION.md](docs/MIGRATION.md). Do not put personal names, hosts or paths in `layers/global` or in tests.
