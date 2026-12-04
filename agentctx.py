@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # ///
 """agentctx: sync instructions/skills/memories from layers into coding agents. Stdlib only."""
-import contextlib, io, argparse, hashlib, json, math, os, re, shutil, subprocess, sys, time, tomllib, unicodedata
+import contextlib, io, argparse, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time, tomllib, unicodedata
 from datetime import date
 from pathlib import Path
 
@@ -18,6 +18,12 @@ SECRET_RE = re.compile(
     r"(password|passwd|token|secret|api[_-]?key)\s*[:=]\s*(?![\"'`]?([$<]|(?-i:[A-Z_]{3,})`))\S{4,}"  # $VAR, <placeholder>, `ENV_NAME` are references
     r"|-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})\b", re.I)
+
+# Execution-environment axis: facts tied to ONE machine (paths, "this Mac") or ONE network (private IPs)
+# must say so. Shared layers are committed/read by other machines, people and cloud agents.
+DEICTIC_RE = re.compile(r"\b(?:this|my) (?:mac|macbook|laptop|machine)\b|\b(?:máy|mac) này\b|\blocal machine\b", re.I)
+HOME_PATH_RE = re.compile(r"/Users/[A-Za-z][\w.-]*|\b[A-Za-z]:\\Users\\|~/(?:Desktop|Documents|Downloads)\b")
+PRIVATE_IP_RE = re.compile(r"\b(?:192\.168\.\d{1,3}|10\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3})\.(?:\d{1,3}|x)\b")
 
 
 def codex_home():
@@ -94,6 +100,8 @@ def existing_slugs(repo):
 def suggest_scope(meta, body, prof):
     """§5.2 heuristic: suggestion only, người duyệt quyết định cuối cùng."""
     text = f"{body} {meta.get('description', '')}".lower()
+    if any(s == "ERROR" for s, _ in env_issues(f"{body} {meta.get('description', '')}", {}, "shared")):
+        return prof["machine_layer"]
     personal_kw = ("~/", "mình thích", "tôi thích", "máy cá nhân", "account cá nhân")
     if meta.get("type") == "user" or any(k in text for k in personal_kw):
         return f"users/{meta.get('author', prof['user'])}"
@@ -136,12 +144,16 @@ def load_profile():
     prof.setdefault("teams", [])
     prof.setdefault("scan", [])
     prof.setdefault("user", os.environ.get("USER", "me"))
+    prof.setdefault("machine", re.sub(r"[^a-z0-9._-]+", "-", socket.gethostname().split(".")[0].lower()))
+    prof.setdefault("networks", [])  # tên các mạng máy này hay ở (home, nhatviet-office...), chỉ để hiện trong header
     prof.setdefault("write_user_level", True)  # false = chỉ đọc, không ghi vào ~/.claude, ~/.codex
     # User-level files get only global + me; team instructions/memories go into the team's repos.
-    prof["layers"] = ["global", f"users/{prof['user']}"]
+    # The machine layer comes last (narrowest wins) and only ever lands in user-level files, never in project files.
+    prof["machine_layer"] = f"users/{prof['user']}/machines/{prof['machine']}"
+    prof["layers"] = ["global", f"users/{prof['user']}", prof["machine_layer"]]
     # Skills load on demand (only the description sits in context), and Codex has no project
     # skills dir, so the teams' skills stay user-level.
-    prof["skill_layers"] = ["global", *(f"teams/{t}" for t in prof["teams"]), f"users/{prof['user']}"]
+    prof["skill_layers"] = ["global", *(f"teams/{t}" for t in prof["teams"]), f"users/{prof['user']}", prof["machine_layer"]]
     return prof
 
 # ---------- projects: identity = git remote, owner = folder it sits under ----------
@@ -266,8 +278,21 @@ def short(desc):
     return desc[:DESC_MAX].rsplit(" ", 1)[0].rstrip(",;:—-") + "…"
 
 
-def render_block(repo, layers, agent, rendered_dir):
-    parts, index = [], []
+def env_header(prof):
+    """Tells the agent which machine/network it is on, so memories about other machines aren't taken as local truth."""
+    osname = {"Darwin": "macOS"}.get(platform.system(), platform.system())
+    shell = Path(os.environ.get("SHELL") or os.environ.get("COMSPEC") or "").stem or "?"
+    lines = [f"- machine: `{prof['machine']}` · os: {osname} {platform.machine()} · shell: {shell}"]
+    if prof["networks"]:
+        lines.append(f"- networks (khai trong profile): {', '.join(prof['networks'])}")
+    lines.append("- IP, đường dẫn và host trong memory thuộc về một máy hoặc một mạng có tên (field `network:` hoặc layer `machines/`), "
+                 "không mặc định đúng ở đây. Kiểm tra `hostname` và `ipconfig`/`ip route` trước khi dùng; "
+                 "không ở đúng mạng thì dùng DDNS hoặc lệnh dò tìm (adb mdns...), đừng đoán.")
+    return "## Máy hiện tại\n\n" + "\n".join(lines)
+
+
+def render_block(repo, layers, agent, rendered_dir, header=None):
+    parts, index = ([header] if header else []), []
     for layer in layers:
         for title, body in layer_instructions(repo, layer, agent):
             parts.append(f"## {title}\n\n{body.replace('{{repo}}', repo.as_posix()).replace('{{tool}}', REPO.as_posix())}")
@@ -285,7 +310,7 @@ def render_block(repo, layers, agent, rendered_dir):
 
 def user_block(repo, layers, agent, rendered, prof):
     """render_block cho file user-level, nhưng rỗng khi write_user_level=false (§write_user_level)."""
-    return render_block(repo, layers, agent, rendered) if prof["write_user_level"] else f"{BEGIN}\n{END}"
+    return render_block(repo, layers, agent, rendered, env_header(prof)) if prof["write_user_level"] else f"{BEGIN}\n{END}"
 
 
 def copy_memories(repo, layers, rendered_dir, dry):
@@ -428,12 +453,47 @@ def cmd_sync(a):
 
 # ---------- lint ----------
 
+def env_zone(parts):
+    """Where a layers/... file ends up. machine: only this machine's user-level file; user: user-level files of all
+    the user's machines; shared: global/team/project, i.e. committed into repos or read by others."""
+    p = parts[1:] if parts[:1] == ("layers",) else parts
+    if p[:1] == ("users",) and p[2:3] == ("machines",):
+        return "machine"
+    if p[:1] == ("users",) and p[2:3] != ("projects",):
+        return "user"
+    return "shared"
+
+
+def env_issues(text, meta, zone):
+    """[(severity, message)] for text that names a machine or network without saying which."""
+    if zone == "machine":
+        return []
+    sev = "ERROR" if zone == "shared" else "WARN"
+    where = "chuyển sang layers/users/<u>/machines/<máy>/ hoặc viết rõ tên máy" if zone == "shared" else "ghi rõ tên máy"
+    out = []
+    if m := DEICTIC_RE.search(text):
+        out.append((sev, f"'{m.group(0)}' không nói máy nào; {where}"))
+    if m := HOME_PATH_RE.search(text):
+        out.append((sev, f"đường dẫn theo máy/người dùng '{m.group(0)}'; {where}, hoặc dùng đường dẫn tương đối trong repo"))
+    if (m := PRIVATE_IP_RE.search(text)) and not meta.get("network"):
+        out.append(("WARN", f"IP riêng '{m.group(0)}' mà thiếu field `network:` (tên mạng, ví dụ home, nhatviet-office)"))
+    return out
+
+
+def localize(text, machine):
+    """'this Mac' -> the machine's real name, so the memory stays true when read from another machine."""
+    text = re.sub(r"\b(?:this|my) (?:mac|macbook|laptop|machine)\b", f'machine "{machine}"', text, flags=re.I)
+    return re.sub(r"\b(?:máy|mac) này\b", f'máy "{machine}"', text, flags=re.I)
+
+
 def lint_issues(repo):
     out, seen = [], {}
     files = [f for f in repo.rglob("*.md") if ".git" not in f.parts and f.name not in ("PLAN.md", "README.md")]
     for f in files:
         rel = f.relative_to(repo)
         text = f.read_text(encoding="utf-8", errors="replace")
+        if rel.parts[0] == "layers":
+            out += [f"{sev:7}{rel}: {msg}" for sev, msg in env_issues(text, parse_md(f)[0], env_zone(rel.parts))]
         if any(SECRET_RE.search(l) for l in text.splitlines() if "$(" not in l):  # ponytail: lines with $(...) are shell lookups, not literals
             out.append(f"ERROR  {rel}: nghi có secret")
         parts = rel.parts
@@ -471,7 +531,7 @@ def size_issues(repo):
         ad = ADAPTERS[agent]
         if not ad["limit"]:
             continue
-        block = render_block(repo, layers, agent, Path("rendered/memories"))
+        block = render_block(repo, layers, agent, Path("rendered/memories"), env_header(prof))
         size = len(block.encode())
         if size > ad["limit"]:
             out.append(f"ERROR  {agent}: block {size}B vượt giới hạn {ad['limit']}B")
@@ -563,6 +623,11 @@ def propose(a, prof):
     layer = a.to or old_layer
     if not layer:
         sys.exit("thiếu --to (chỉ được bỏ khi --name trỏ tới memory đã có)")
+    a.text = localize(a.text, prof["machine"])
+    bad = [m for s, m in env_issues(a.text, {}, env_zone(("layers", *layer.split("/")))) if s == "ERROR"]
+    if bad:  # fail before commit: otherwise sync would stop on lint right after
+        sys.exit(f"{layer} là layer dùng chung nhưng nội dung gắn với một máy: {'; '.join(bad)}.\n"
+                 f"Thử lại với --to {prof['machine_layer']}")
     slug = a.name or slugify(a.text, existing_slugs(repo))
     created = parse_md(old)[0].get("created") if old else None
     meta = dict(name=slug, description=a.text.splitlines()[0][:120], type=a.type, author=prof["user"],
@@ -745,13 +810,19 @@ def cmd_harvest(a):
         batch_slugs.add(slug)
         mtype = re.search(r"\n\s*type:\s*(\S+)", src.read_text(encoding="utf-8"))
         mtype = (mtype.group(1) if mtype else "project").rstrip(",")
-        new = dict(name=slug, description=meta.get("description", ""), type=mtype, author=prof["user"],
-                   created=date.today().isoformat(), updated=date.today().isoformat())
+        # native memory belongs to THIS machine: pin "this Mac" to its name before it travels
+        body = localize(body, prof["machine"])
+        new = dict(name=slug, description=localize(meta.get("description", ""), prof["machine"]), type=mtype,
+                   author=prof["user"], created=date.today().isoformat(), updated=date.today().isoformat())
         cwd = native_cwd(src.parent.parent)
         pr = mtype != "user" and cwd and cwd.exists() and match_project(projs, project_id(cwd))
         new["proposed_layer"] = pr["layer"] if pr else suggest_scope(new, body, prof)
         new["scope_reason"] = (f"harvest từ session trong {cwd} (project đã đăng ký)" if pr else
                                "harvest từ native memory của Claude, người duyệt xác nhận lại scope")
+        zone = env_zone(("layers", *new["proposed_layer"].split("/")))
+        if zone == "shared" and any(s == "ERROR" for s, _ in env_issues(body, {}, zone)):
+            new["proposed_layer"] = prof["machine_layer"]
+            new["scope_reason"] = f"nội dung chứa đường dẫn/tên máy, gắn với máy {prof['machine']}; " + new["scope_reason"]
         dst = repo / "inbox" / f"{slug}.md"
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(dump_md(new, body), encoding="utf-8", newline="\n")

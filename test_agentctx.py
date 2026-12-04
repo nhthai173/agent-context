@@ -272,6 +272,47 @@ assert set(sk) == {"s", "sh"} and sk["s"].resolve() == (repo / "layers/global/sk
 assert any(t == "Z" for t, _ in A.layer_instructions(repo, "global", "claude")), "shared instructions are read"
 assert not A.layer_memories(shared, "global"), "shared repo has no memories"
 
+# environment axis: header, machine layer, lint zones, localize
+(tmp / "profile.toml").write_text(f'user="me"\nmachine="mbp"\nnetworks=["home","office"]\nrepo="{repo.as_posix()}"\nteams=["t"]\nscan=["{ws.as_posix()}"]\n')
+w("layers/users/me/machines/mbp/memories/mm.md", "---\nname: mm\ndescription: d\ntype: project\n---\nThis Mac keeps it in /Users/me/Desktop/x, host 192.168.1.5")
+w("layers/users/me/machines/other/memories/om.md", "---\nname: om\ndescription: d\ntype: project\n---\nother machine fact")
+assert A.main(["sync"]) == 0, "machine layer may hold machine-specific text"
+c = claude.read_text()
+assert "## Máy hiện tại" in c and "machine: `mbp`" in c and "networks (khai trong profile): home, office" in c, "env header in user-level file"
+assert "[mm](" in c and "om](" not in c, "only this machine's layer is rendered"
+assert c.index("## Máy hiện tại") < c.index("global rule"), "header first"
+for d in (proj, clone2):
+    assert "Máy hiện tại" not in (d / "AGENTS.md").read_text() and "mm.md" not in (d / "AGENTS.md").read_text(), "machine layer never reaches project files"
+def lint_text():
+    with contextlib.redirect_stdout(io.StringIO()) as b:
+        A.main(["lint"])
+    return b.getvalue()
+w("layers/teams/t/memories/bad1.md", "---\nname: bad1\ndescription: d\ntype: project\n---\nrun on this Mac")
+w("layers/teams/t/memories/bad2.md", "---\nname: bad2\ndescription: d\ntype: project\n---\nsee /Users/me/code")
+w("layers/teams/t/memories/ip1.md", "---\nname: ip1\ndescription: d\ntype: project\n---\nPLC at 192.168.7.9")
+w("layers/teams/t/memories/ip2.md", "---\nname: ip2\ndescription: d\ntype: project\nnetwork: plant\n---\nPLC at 192.168.7.9")
+w("layers/users/me/memories/u1.md", "---\nname: u1\ndescription: d\ntype: user\n---\nmáy này dùng zsh")
+out = lint_text()
+assert "ERROR  layers" in out.replace("\\", "/") and "bad1.md: 'this Mac'" in out and "bad2.md: đường dẫn" in out, "shared layer: deictic + home path are errors"
+assert "WARN   layers/users/me/memories/u1.md" in out.replace("\\", "/"), "user layer: warning only"
+assert "ip1.md: IP riêng" in out and "ip2.md" not in out and "WARN   layers/teams/t/memories/ip1.md".replace("/", os.sep) in out, "private IP needs network:, tagged one passes"
+assert A.main(["sync"]) == 1, "lint error stops sync"
+for n in ("bad1", "bad2"):
+    (repo / f"layers/teams/t/memories/{n}.md").unlink()
+assert A.main(["sync"]) == 0
+assert A.localize("on this Mac and máy này", "mbp") == 'on machine "mbp" and máy "mbp"'
+import argparse
+ns = argparse.Namespace(text="path /Users/me/x", type="project", reason="r", to="teams/t", name=None, new=False)
+try:
+    A.propose(ns, A.load_profile()); raise AssertionError("propose into shared layer with a home path must fail")
+except SystemExit as e:
+    assert "users/me/machines/mbp" in str(e), "propose tells which layer to use"
+ns = argparse.Namespace(text="this Mac runs go2rtc", type="project", reason="r", to="users/me/machines/mbp", name=None, new=False)
+slug, _ = A.propose(ns, A.load_profile())
+assert 'machine "mbp" runs go2rtc' in (repo / f"inbox/{slug}.md").read_text(), "propose pins this Mac to its name"
+assert A.suggest_scope({"type": "project"}, "see /Users/me/x", A.load_profile()) == "users/me/machines/mbp"
+(repo / f"inbox/{slug}.md").unlink()
+
 # log mỗi lệnh gọi: ghi dòng JSON, không lộ nội dung text
 A.main(["lint"])
 logf = tmp / "home/.agentctx/log.jsonl"

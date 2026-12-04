@@ -31,6 +31,8 @@ uv run ~/code/agent-context/agentctx.py sync
    teams = ["acme"]          # skill của team này được cài ở user-level
    scan = ["~/Desktop"]          # tìm checkout của project đã đăng ký (sâu 2 cấp)
    write_user_level = true       # false = sync chỉ đọc, không ghi ~/.claude/CLAUDE.md hay ~/.codex/AGENTS.md
+   machine = "me-laptop"         # tên máy này (mặc định: hostname); chọn layer users/<user>/machines/<machine>/
+   networks = ["home", "acme-office"]   # mạng máy này hay ở, chỉ hiện trong mục "Máy hiện tại"
    ```
 2. Đăng ký project (nhận diện bằng git remote, mọi clone/worktree đều khớp):
    `uv run agentctx.py project add ~/Desktop/acme/app --owner teams/acme`
@@ -41,7 +43,7 @@ uv run ~/code/agent-context/agentctx.py sync
 | --- | --- |
 | `sync [--dry-run] [--agent X] [--force]` | Ghi managed block + skills + memories. Dừng nếu lint lỗi hoặc block bị sửa tay (`--force` để ghi đè) |
 | `status` | Block nào drift, inbox có bao nhiêu memory, skill `custom` nào lệch so với claude.ai |
-| `lint` | Frontmatter, secret, memory trùng, `review_by` quá hạn |
+| `lint` | Frontmatter, secret, memory trùng, `review_by` quá hạn, nội dung gắn với một máy/mạng mà không nói rõ (xem "Máy và mạng") |
 | `project add [path...] --owner teams/T\|users/U` | Đăng ký repo vào `layers/<owner>/projects/<repo>/project.toml` |
 | `project list [--registered]` | Repo git trong `scan`: layer đã đăng ký, có `CLAUDE.md`(`C@` = đã import AGENTS.md)/`AGENTS.md` chưa |
 | `propose --to L --type T --reason R "text"` | Tạo memory trong `inbox/` |
@@ -57,6 +59,19 @@ Secret: không ghi vào repo; lưu bằng `uvx keyring set <service> <user>` (Ke
 Test: `uv run test_agentctx.py`. Chưa làm: xác minh path skills Codex, chạy thử trên Windows/Linux, sync MCP.
 
 Hook PreCompact nhắc agent chạy `remember` trước khi context bị nén: `layers/global/hooks/precompact-propose-memory.json` có snippet, merge key `PreCompact` vào `~/.claude/settings.json` `hooks`. `sync` không tự áp (hook chưa phải loại nội dung của layer).
+
+## Máy và mạng
+
+Layer chia theo *ai/cái gì* (global, team, user, project). Trục thứ hai là *môi trường chạy*: máy nào, mạng nào. Có ba cơ chế:
+
+- **Header "Máy hiện tại"** ở đầu block user-level: tên máy, hệ điều hành, shell, mạng khai trong profile, kèm quy tắc "IP/đường dẫn trong memory thuộc về một máy hoặc mạng có tên; kiểm tra `hostname`, `ipconfig`/`ip route` trước khi dùng, không ở đúng mạng thì dùng DDNS hoặc lệnh dò tìm".
+- **Layer máy** `layers/users/<user>/machines/<machine>/{instructions,skills,memories}`: chỉ nạp vào file user-level của máy có `machine = "<machine>"` trong profile, ưu tiên cao nhất, và không bao giờ vào file project (không bị commit chung). Đặt ở đây những thứ như phiên bản công cụ cài trên máy, instance đang chạy, sự cố của riêng máy.
+- **Lint**:
+  - Ở layer dùng chung (global, team, `users/<u>/projects/`), `this Mac`/`máy này`/`my machine` hoặc đường dẫn `/Users/<tên>`, `C:\Users\`, `~/Desktop|Documents|Downloads` là ERROR (sync dừng). Ở layer `users/<u>` thường là WARN. Layer máy không bị kiểm tra.
+  - IP riêng (`192.168.x.x`, `10.x`, `172.16-31.x`) mà thiếu field `network: <tên mạng>` trong frontmatter là WARN.
+  - Đường dẫn trong nội dung dùng chung nên viết bằng placeholder (`<workspace>`), nghĩa của nó ghi ở layer máy.
+
+`propose`/`remember` thay `this Mac` bằng tên máy và từ chối ghi vào layer dùng chung nếu nội dung gắn với máy (gợi ý `--to users/<user>/machines/<machine>`). `harvest` làm tương tự và đề xuất layer máy.
 
 ## Windows
 
