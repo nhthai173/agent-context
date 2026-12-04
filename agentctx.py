@@ -154,7 +154,7 @@ def load_profile():
     prof.setdefault("scan", [])
     prof.setdefault("user", os.environ.get("USER", "me"))
     prof.setdefault("machine", re.sub(r"[^a-z0-9._-]+", "-", socket.gethostname().split(".")[0].lower()))
-    prof.setdefault("networks", [])  # tên các mạng máy này hay ở (home, nhatviet-office...), chỉ để hiện trong header
+    prof.setdefault("networks", [])  # tên các mạng máy này hay ở (home, office...), chỉ để hiện trong header
     ENV_STRICT[0] = prof.setdefault("strict_env", True)  # false = lỗi máy/đường dẫn của lint chỉ cảnh báo, sync không dừng
     prof.setdefault("write_user_level", True)  # false = chỉ đọc, không ghi vào ~/.claude, ~/.codex
     # User-level files get only global + me; team instructions/memories go into the team's repos.
@@ -748,7 +748,7 @@ def env_issues(text, meta, zone):
     if m := HOME_PATH_RE.search(text):
         out.append((sev, f"đường dẫn theo máy/người dùng '{m.group(0)}'; {where}, hoặc dùng đường dẫn tương đối trong repo"))
     if (m := PRIVATE_IP_RE.search(text)) and not meta.get("network"):
-        out.append(("WARN", f"IP riêng '{m.group(0)}' mà thiếu field `network:` (tên mạng, ví dụ home, nhatviet-office)"))
+        out.append(("WARN", f"IP riêng '{m.group(0)}' mà thiếu field `network:` (tên mạng, ví dụ home, office)"))
     return out
 
 
