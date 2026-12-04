@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # ///
 """agentctx: sync instructions/skills/memories from layers into coding agents. Stdlib only."""
-import contextlib, io, argparse, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time, tomllib, unicodedata, uuid
+import contextlib, getpass, io, argparse, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time, tomllib, unicodedata, uuid
 from datetime import date
 from pathlib import Path
 
@@ -14,7 +14,7 @@ BEGIN_NOTE = "(sinh bởi agentctx, github.com/nhthai173/agent-context; đừng 
 END = "<!-- agentctx:end -->"
 BLOCK_RE = re.compile(re.escape(BEGIN_TAG) + r"[^\n]*-->.*?" + re.escape(END), re.S)
 FORMAT = 1  # đổi khi hình dạng file sinh ra đổi; tool cũ không ghi đè block có format cao hơn
-VERSION = "0.2.0"  # semver; trước 1.0, tăng minor = có thay đổi gây gián đoạn. Mục đầu của CHANGELOG.md khớp số này
+VERSION = "0.2.1"  # semver; trước 1.0, tăng minor = có thay đổi gây gián đoạn. Mục đầu của CHANGELOG.md khớp số này
 UPDATE_TTL = 24 * 3600  # kiểm tra bản mới tối đa một lần một ngày
 CONFIG_FILE = "agentctx.toml"  # trong repo dữ liệu: schema + source (id ngẫu nhiên của nguồn); commit để mọi máy của bạn dùng chung
 SCHEMA = 2      # cấu trúc repo dữ liệu (layer, field frontmatter, project.toml); xem README "Phiên bản"
@@ -41,6 +41,7 @@ def codex_home():
 ADAPTERS = {
     "claude": dict(
         instr=lambda: HOME / ".claude/CLAUDE.md", skills=lambda: HOME / ".claude/skills",
+        settings=lambda: HOME / ".claude/settings.json",
         proj_instr="CLAUDE.md", proj_skills=".claude/skills", limit=None),
     "codex": dict(
         # Codex scans user skills in ~/.agents/skills; ~/.codex/skills is where older agentctx put them
@@ -139,8 +140,16 @@ ENV_STRICT = [True]  # profile `strict_env = false` turns env lint errors into w
 def layer_dirs(repo, layer, kind):
     return [r / "layers" / layer / kind for r in (*SHARED, repo)]
 
+def profile_path():
+    return Path(os.environ.get("AGENTCTX_PROFILE", HOME / ".agentctx/profile.toml"))
+
+
+def default_machine():
+    return re.sub(r"[^a-z0-9._-]+", "-", socket.gethostname().split(".")[0].lower())
+
+
 def load_profile():
-    p = Path(os.environ.get("AGENTCTX_PROFILE", HOME / ".agentctx/profile.toml"))
+    p = profile_path()
     if not p.exists():
         sys.exit(f"thiếu profile: {p} (xem README)")
     prof = tomllib.loads(p.read_text(encoding="utf-8"))
@@ -153,9 +162,10 @@ def load_profile():
     prof.setdefault("teams", [])
     prof.setdefault("scan", [])
     prof.setdefault("user", os.environ.get("USER", "me"))
-    prof.setdefault("machine", re.sub(r"[^a-z0-9._-]+", "-", socket.gethostname().split(".")[0].lower()))
+    prof.setdefault("machine", default_machine())
     prof.setdefault("networks", [])  # tên các mạng máy này hay ở (home, office...), chỉ để hiện trong header
     ENV_STRICT[0] = prof.setdefault("strict_env", True)  # false = lỗi máy/đường dẫn của lint chỉ cảnh báo, sync không dừng
+    prof.setdefault("hooks", False)  # true = sync merge layers/*/hooks/*.json vào ~/.claude/settings.json (chạy lệnh tự động: chỉ bật khi tin repo)
     prof.setdefault("write_user_level", True)  # false = chỉ đọc, không ghi vào ~/.claude, ~/.codex
     # User-level files get only global + me; team instructions/memories go into the team's repos.
     # The machine layer comes last (narrowest wins) and only ever lands in user-level files, never in project files.
@@ -278,7 +288,7 @@ def schema_problem(repo):
     if s < MIN_SCHEMA:
         return f"ERROR  repo dữ liệu dùng schema {s}, tool này chỉ đọc được từ {MIN_SCHEMA}: dùng bản agentctx cũ hơn để migrate"
     if s < SCHEMA:
-        return f"WARN   repo dữ liệu dùng schema {s}, tool dùng {SCHEMA}: chạy `agentctx migrate` (xem MIGRATION.md)"
+        return f"WARN   repo dữ liệu dùng schema {s}, tool dùng {SCHEMA}: chạy `agentctx migrate` (xem docs/MIGRATION.md)"
 
 
 def source_id(prof, create=False):
@@ -679,6 +689,8 @@ def cmd_sync(a):
         rc |= not write_block(ad["instr"](), body, src, state, a.force, getattr(a, "takeover", False), False, a.dry_run, log)
         skills = [(n, p, l) for l in prof["skill_layers"] for n, p in layer_skills(repo, l, agent)]
         sync_skills(skills, ad["skills"](), agent, a.dry_run, log, src, getattr(a, "takeover", False))
+        if ad.get("settings") and prof["hooks"] and prof["write_user_level"]:
+            rc |= not sync_hooks(repo, layers, ad["settings"](), state, a.dry_run, log)
         if "legacy_skills" in ad:  # migrate: drop our tagged copies from the old location (unmarked ones stay)
             sync_skills([], ad["legacy_skills"](), agent, a.dry_run, log, src, getattr(a, "takeover", False))
     # Project scope: owning team + project go into the (committed) project files, memories
@@ -713,6 +725,70 @@ def cmd_sync(a):
     if not a.dry_run:
         save_state(state)
     return rc
+
+
+# ---------- hooks: layers/<layer>/hooks/*.json -> ~/.claude/settings.json ----------
+
+def layer_hooks(repo, layers):
+    """{event: [entry]} from every hooks/*.json of the user-level layers (global, user, machine; never team/project)."""
+    out = {}
+    for l in layers:
+        for d in layer_dirs(repo, l, "hooks"):
+            for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+                for event, entries in json.loads(f.read_text(encoding="utf-8")).items():
+                    out.setdefault(event, []).extend(entries)
+    return out
+
+
+def hook_cmds(entries):
+    return {h["command"] for e in entries for h in e.get("hooks", []) if "command" in h}
+
+
+def sync_hooks(repo, layers, path, state, dry, log):
+    """Idempotent merge. Adds a handler only when no entry already runs the same command, never touches other hooks,
+    and removes only handlers it added earlier (state['hooks'] keeps their sha) that left the layers. Returns False on refusal."""
+    want = layer_hooks(repo, layers)
+    managed = state.get("hooks", {})  # sha(command) -> event
+    if not want and not managed:
+        return True
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except ValueError:
+        log(f"ERROR  {path} không phải JSON hợp lệ: không động vào hook")
+        return False
+    hooks = cfg.setdefault("hooks", {})
+    before = json.dumps(cfg, sort_keys=True)
+    now = {}
+    for event, entries in want.items():
+        have = hook_cmds(hooks.get(event, []))
+        for e in entries:
+            fresh = [h for h in e.get("hooks", []) if h.get("command") not in have]
+            if fresh:
+                hooks.setdefault(event, []).append({**e, "hooks": fresh})
+                have |= hook_cmds([{"hooks": fresh}])
+        for c in hook_cmds(entries):
+            now[sha(c)] = event
+    for h, event in managed.items():  # we added it once, the layers no longer ask for it
+        if h not in now and event in hooks:
+            for e in hooks[event]:
+                e["hooks"] = [x for x in e.get("hooks", []) if sha(x.get("command", "")) != h]
+            hooks[event] = [e for e in hooks[event] if e.get("hooks")]
+    for event in [k for k, v in hooks.items() if not v]:
+        del hooks[event]
+    if not hooks:
+        cfg.pop("hooks")
+    if json.dumps(cfg, sort_keys=True) != before:
+        log(f"write  {path} (hooks: {', '.join(sorted(set(now.values()))) or 'gỡ'})")
+        if not dry:
+            bak = path.with_name(path.name + ".agentctx.bak")
+            if path.exists() and not bak.exists():
+                shutil.copy2(path, bak)
+            tmp = path.with_name(path.name + ".agentctx.tmp")
+            tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            os.replace(tmp, path)
+    if not dry:
+        state["hooks"] = now
+    return True
 
 # ---------- lint ----------
 
@@ -1283,6 +1359,114 @@ def cmd_import_claudeai(a):
 
 # ---------- mcp list ----------
 
+# ---------- init: máy mới ----------
+
+def shim_files(bindir):
+    """Windows gets a .cmd (cmd/PowerShell) plus an extensionless sh script (Git Bash); POSIX just the script."""
+    tool = str(REPO / "agentctx.py")
+    runner = ["uv", "run"] if shutil.which("uv") else [sys.executable]
+    sh = "#!/bin/sh\n# agentctx-shim (sinh bởi agentctx init)\nPYTHONUTF8=1 exec " + " ".join(runner) + f' "{Path(tool).as_posix()}" "$@"\n'
+    files = {bindir / "agentctx": sh}
+    if os.name == "nt":
+        files[bindir / "agentctx.cmd"] = "@echo off\r\nREM agentctx-shim (sinh bởi agentctx init)\r\nset PYTHONUTF8=1\r\n" + " ".join(runner) + f' "{tool}" %*\r\n'
+    return files
+
+
+def install_shim(dry, log):
+    bindir = HOME / ".local/bin"
+    for f, text in shim_files(bindir).items():
+        if f.exists() and "agentctx-shim" not in f.read_text(encoding="utf-8", errors="replace"):
+            log(f"skip   {f} đã có và không phải shim của agentctx")
+            continue
+        if f.exists() and f.read_text(encoding="utf-8") == text:
+            continue
+        log(f"write  {f}")
+        if not dry:
+            bindir.mkdir(parents=True, exist_ok=True)
+            f.write_text(text, encoding="utf-8", newline="")
+            f.chmod(0o755)
+    onpath = [os.path.normcase(os.path.normpath(p)) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    if os.path.normcase(os.path.normpath(str(bindir))) not in onpath:
+        log(f"WARN   {bindir} chưa nằm trong PATH: tự thêm vào PATH (init không sửa rc/registry)")
+
+
+def cmd_init(a):
+    log = print if not a.dry_run else lambda m: print("[dry] " + m)
+    for tool in ("git", "uv"):
+        if not shutil.which(tool):
+            log(f"WARN   thiếu `{tool}` trong PATH")
+    if not a.repo:
+        print("init cần biết repo dữ liệu (riêng tư) của bạn. Chọn một:\n"
+              "  --repo <đường dẫn>            repo dữ liệu đã có trên máy\n"
+              "  --repo <git-url>              clone về ~/code/<tên>\n"
+              "  --repo <đường dẫn> --create   chưa có: tạo thư mục + git init\n"
+              "  thêm --gh-create <tên>        tạo luôn repo GitHub private và push (cần gh)", file=sys.stderr)
+        return 2
+    url = "://" in a.repo or a.repo.startswith("git@")
+    repo = Path(os.path.expanduser(a.repo))
+    if url:
+        repo = HOME / "code" / re.sub(r"\.git$", "", a.repo.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+    repo = repo.resolve()
+    if repo == REPO:
+        print("repo dữ liệu không được là repo công cụ (public)", file=sys.stderr)
+        return 2
+    if not repo.exists() and not url and not a.create:
+        print(f"{repo} chưa có: thêm --create để tạo, hoặc trỏ --repo tới repo có sẵn", file=sys.stderr)
+        return 2
+    pp = profile_path()
+    if pp.exists() and not a.force:
+        print(f"{pp} đã có: máy này đã init. Chạy `agentctx sync`, hoặc --force để ghi đè profile", file=sys.stderr)
+        return 2
+    user = a.user or re.sub(r"[^a-z0-9._-]+", "-", getpass.getuser().lower())
+    machine = a.machine or default_machine()
+    agents = [x for x in ("claude", "codex") if shutil.which(x)] or ["claude"]
+    if a.agents:
+        agents = a.agents.split(",")
+    old = tomllib.loads(pp.read_text(encoding="utf-8")) if pp.exists() else {}  # --force keeps keys init does not own (scan, strict_env, write_user_level...)
+    fields = dict(user=user, machine=machine, networks=a.network, repo=repo.as_posix(),
+                  shared=[REPO.as_posix()], agents=agents, teams=a.team, hooks=bool(a.hooks) or old.get("hooks", False))
+    prof_text = "".join(f"{k} = {json.dumps(v)}\n" for k, v in {**{k: v for k, v in old.items() if k not in fields}, **fields}.items())
+    mdir = repo / "layers/users" / user / "machines" / machine
+    keep = not mdir.exists()  # .gitkeep only so git tracks a brand-new empty machine layer
+    log(f"plan   repo dữ liệu {repo} ({'clone' if url else 'tạo mới' if not repo.exists() else 'đã có'}); user={user} machine={machine} agents={','.join(agents)}")
+    if keep:
+        log(f"write  {mdir}/memories/.gitkeep")
+    log(f"write  {pp}")
+    if a.dry_run:
+        install_shim(True, log)
+        log("sync   sẽ chạy sync; hooks " + ("được merge vào ~/.claude/settings.json" if a.hooks else "không đụng (thêm --hooks để bật)"))
+        if a.gh_create:
+            log(f"gh     gh repo create {a.gh_create} --private --source {repo} --push")
+        return 0
+    if url:
+        if not repo.exists():
+            r = subprocess.run(["git", "clone", a.repo, str(repo)])
+            if r.returncode:
+                return r.returncode
+    elif not repo.exists():
+        repo.mkdir(parents=True)
+        git(repo, "init", "-q")
+    (mdir / "memories").mkdir(parents=True, exist_ok=True)
+    if keep:
+        (mdir / "memories/.gitkeep").touch()
+    pp.parent.mkdir(parents=True, exist_ok=True)
+    pp.write_text(prof_text, encoding="utf-8", newline="\n")
+    if a.gh_create:
+        if not shutil.which("gh"):
+            print(f"thiếu gh: tự chạy `gh repo create {a.gh_create} --private --source {repo} --push` sau khi commit", file=sys.stderr)
+        else:  # commit first so --push has something; always --private
+            git(repo, "add", "-A")
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init agentctx data repo"])
+            subprocess.run(["gh", "repo", "create", a.gh_create, "--private", "--source", str(repo), "--push"])
+    if not a.no_shim:
+        install_shim(False, log)
+    rc = cmd_sync(argparse.Namespace(dry_run=False, agent=None, force=False, takeover=False))
+    print(f"\nxong. Việc còn lại: commit + push repo dữ liệu ({repo}) để máy khác dùng chung; "
+          f"{'hook đã bật' if a.hooks else 'chạy lại init --force --hooks (hoặc đặt hooks = true trong profile) để bật hook PreCompact'}; "
+          "MCP chưa sync được (dùng `agentctx mcp list`).")
+    return rc
+
+
 def mask_url(u):
     return re.sub(r"([?&][^=&]*(?:key|token|secret|auth)[^=&]*=)[^&]*", r"\1***", re.sub(r"//[^/@]*@", "//***@", u), flags=re.I)
 
@@ -1376,7 +1560,7 @@ def viz_html(repo, files, stamp=True):
                      "name": meta.get("name", f.stem), "layer": layer, "file": rel.as_posix(), "body": body})
     layers = sorted({m["layer"] for m in mems})
     data = json.dumps(dict(memories=mems, layers=layers, generated=time.strftime("%Y-%m-%d %H:%M") if stamp else ""), ensure_ascii=False)
-    return (REPO / "viz.html").read_text(encoding="utf-8").replace("/*DATA*/null", data.replace("</", "<\\/"))
+    return (REPO / "templates/viz.html").read_text(encoding="utf-8").replace("/*DATA*/null", data.replace("</", "<\\/"))
 
 
 def write_viz(root, repo, players, dry):
@@ -1404,6 +1588,9 @@ def cmd_viz(a):
 # ---------- main ----------
 
 def main(argv=None):
+    for st in (sys.stdout, sys.stderr):  # Windows cp1252 làm --help và tiếng Việt lỗi
+        with contextlib.suppress(Exception):
+            st.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="agentctx")
     p.add_argument("--version", action="version", version=f"agentctx {VERSION} (schema {SCHEMA}, format {FORMAT})")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1413,6 +1600,20 @@ def main(argv=None):
     s.add_argument("--force", action="store_true")
     s.add_argument("--takeover", action="store_true", help="ghi đè block/memory/skill do nguồn khác ghi (người duy trì mới)")
     s.set_defaults(fn=cmd_sync)
+    ini = sub.add_parser("init", help="thiết lập máy mới: profile, repo dữ liệu, layer máy, shim PATH, sync (không hỏi, chỉ flag)")
+    ini.add_argument("--repo", help="đường dẫn / git-url repo dữ liệu riêng tư")
+    ini.add_argument("--create", action="store_true", help="tạo thư mục + git init nếu --repo chưa có")
+    ini.add_argument("--gh-create", metavar="NAME", help="tạo repo GitHub private NAME và push (cần gh)")
+    ini.add_argument("--user")
+    ini.add_argument("--machine", help="mặc định: hostname")
+    ini.add_argument("--network", action="append", default=[], help="tên mạng máy này hay ở (lặp lại được)")
+    ini.add_argument("--team", action="append", default=[])
+    ini.add_argument("--agents", help="vd claude,codex (mặc định: cái nào có trong PATH)")
+    ini.add_argument("--hooks", action="store_true", help="bật hooks = true: sync merge hook của layer vào ~/.claude/settings.json")
+    ini.add_argument("--no-shim", action="store_true")
+    ini.add_argument("--force", action="store_true", help="ghi đè profile.toml đã có")
+    ini.add_argument("--dry-run", action="store_true")
+    ini.set_defaults(fn=cmd_init)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     sub.add_parser("lint").set_defaults(fn=cmd_lint)
     pr = sub.add_parser("propose")

@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Self-check: `uv run test_agentctx.py`. Runs sync in a sandboxed HOME."""
+"""Self-check: `uv run tests/test_agentctx.py`. Runs sync in a sandboxed HOME."""
 import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -9,6 +9,7 @@ tmp = Path(tempfile.mkdtemp())
 os.environ.update(HOME=str(tmp / "home"), CODEX_HOME=str(tmp / "home/.codex"),
                   AGENTCTX_HOME=str(tmp / "home/.agentctx"), AGENTCTX_PROFILE=str(tmp / "profile.toml"))
 os.environ["AGENTCTX_NO_UPDATE_CHECK"] = "1"  # tests never touch the network
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import agentctx as A  # noqa: E402  (after env so HOME is the sandbox)
 A.HOME = tmp / "home"
 
@@ -502,7 +503,7 @@ A.write_config(bob["repo"], {"schema": A.SCHEMA, "source": bsid})
 
 # 11. versioning: VERSION matches CHANGELOG, breaking rule, update notice (cached, daily, quiet offline), changelog output
 import re, time
-secs = A.changelog_sections((Path(__file__).parent / "CHANGELOG.md").read_text(encoding="utf-8"))
+secs = A.changelog_sections((Path(__file__).resolve().parent.parent / "CHANGELOG.md").read_text(encoding="utf-8"))
 assert re.fullmatch(r"\d+\.\d+\.\d+", A.VERSION) and secs[0][0] == A.VERSION, "CHANGELOG top entry is VERSION"
 assert A.breaking("0.2.0", "0.3.0") and not A.breaking("0.2.0", "0.2.1") and A.breaking("0.9.0", "1.0.0") and not A.breaking("1.2.0", "1.3.0")
 os.environ.pop("AGENTCTX_NO_UPDATE_CHECK")
@@ -530,7 +531,7 @@ text = "## 0.3.0 — d\n- nice thing\n- BREAKING: big change\n\n## 0.2.0 — d\n
 out = A.render_changelog(text, "0.2.0")
 assert out.startswith("## 0.3.0") and out.index("BREAKING") < out.index("nice thing") and "old" not in out, "BREAKING lines first, only newer sections"
 A.fetch_tags = lambda: None
-rc, out = run(alice, "changelog", "--since", "0.1.0"); assert rc == 0 and "## 0.2.0" in out and out.index("BREAKING:") < out.index("Thêm"), out
+rc, out = run(alice, "changelog", "--since", "0.1.0"); assert rc == 0 and "## 0.2.0" in out and out.index("BREAKING:") < out.index("Thêm trục"), out
 rc, out = run(alice, "changelog"); assert "Không có mục nào mới hơn" in out
 rc, out = run(alice, "status"); assert f"agentctx {A.VERSION}" in out, out
 try:
@@ -540,5 +541,66 @@ except SystemExit as e:
 
 os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(tmp / "profile.toml"), str(tmp / "home/.agentctx")
 A.HOME = tmp / "home"
+
+# 12. init (máy mới), shim, hooks merge
+import io as _io
+os.environ["AGENTCTX_PROFILE"] = str(tmp / "new/profile.toml")
+os.environ["AGENTCTX_HOME"] = str(tmp / "new/home")
+A.HOME = nh = tmp / "new/hhome"
+nrepo = tmp / "new/data"
+def init(*args):
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        try: rc = A.main(["init", *args])
+        except SystemExit as e: rc = e.code
+    return rc, buf.getvalue()
+rc, out = init(); assert rc == 2 and "--repo" in out, "no repo: asks, writes nothing"
+rc, out = init("--repo", str(nrepo)); assert rc == 2 and "--create" in out and not nrepo.exists(), out
+rc, out = init("--repo", str(A.REPO)); assert rc == 2, "tool repo is public: refuse"
+rc, out = init("--repo", str(nrepo), "--create", "--user", "me", "--machine", "my-pc", "--network", "home", "--dry-run")
+assert rc == 0 and "[dry]" in out and not nrepo.exists() and not (tmp / "new/profile.toml").exists() and not (nh / ".local").exists(), out
+rc, out = init("--repo", str(nrepo), "--create", "--user", "me", "--machine", "my-pc", "--network", "home", "--agents", "claude", "--hooks")
+assert rc == 0, out
+assert (nrepo / "layers/users/me/machines/my-pc/memories/.gitkeep").exists() and (nrepo / ".git").exists()
+nprof = A.tomllib.loads((tmp / "new/profile.toml").read_text())
+assert nprof["machine"] == "my-pc" and nprof["networks"] == ["home"] and nprof["hooks"] is True and nprof["shared"] == [A.REPO.as_posix()], nprof
+assert (nh / ".claude/CLAUDE.md").exists() and (nh / ".local/bin/agentctx").exists(), "sync ran, shim written"
+assert "agentctx-shim" in (nh / ".local/bin/agentctx").read_text()
+cfg = json.loads((nh / ".claude/settings.json").read_text())
+assert len(cfg["hooks"]["PreCompact"]) == 1, "global PreCompact hook merged"
+rc, out = init("--repo", str(nrepo)); assert rc == 2 and "đã init" in out, "second init refuses"
+pf = tmp / "new/profile.toml"; pf.write_text(pf.read_text() + 'scan = ["x"]\nstrict_env = false\n')
+mem = nrepo / "layers/users/me/machines/my-pc/memories"
+(mem / ".gitkeep").unlink(); (mem / "k.md").write_text("---\nname: k\ndescription: d\ntype: user\n---\nf")
+rc, out = init("--repo", str(nrepo), "--user", "me", "--machine", "my-pc", "--agents", "claude", "--force"); assert rc == 0, out
+p2 = A.tomllib.loads(pf.read_text()); assert p2["scan"] == ["x"] and p2["strict_env"] is False and p2["hooks"] is True, "--force keeps foreign keys and hooks"
+assert not (mem / ".gitkeep").exists(), "no .gitkeep when the layer already exists"
+(mem / "k.md").unlink()
+st = nh / ".claude/settings.json"
+def hsync(dry=False):
+    prof = A.load_profile(); state = A.load_state(); msgs = []
+    ok = A.sync_hooks(prof["repo"], prof["layers"], st, state, dry, msgs.append)
+    if not dry: A.save_state(state)
+    return ok, msgs
+ok, msgs = hsync(); assert ok and not msgs, "re-merge is a no-op"
+cfg["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "echo mine"}]}]
+st.write_text(json.dumps(cfg)); hsync()
+assert json.loads(st.read_text())["hooks"]["Stop"][0]["hooks"][0]["command"] == "echo mine", "user hook untouched"
+(A.REPO / "layers/global/hooks/precompact-propose-memory.json").rename(tmp / "hook.bak")
+try:
+    ok, msgs = hsync(); c2 = json.loads(st.read_text())
+    assert "PreCompact" not in c2["hooks"] and c2["hooks"]["Stop"], "removed hook gone, user hook stays"
+    assert (nh / ".claude/settings.json.agentctx.bak").exists()
+finally:
+    (tmp / "hook.bak").rename(A.REPO / "layers/global/hooks/precompact-propose-memory.json")
+st.write_text("{not json")
+ok, msgs = hsync(); assert not ok and st.read_text() == "{not json", "invalid settings.json: refuse, untouched"
+real_which = A.shutil.which
+A.shutil.which = lambda n: None if n == "uv" else real_which(n)
+assert 'agentctx.py' in list(A.shim_files(nh / "b").values())[0] and "uv run" not in list(A.shim_files(nh / "b").values())[0], "no uv: falls back to python"
+A.shutil.which = real_which
+os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(tmp / "profile.toml"), str(tmp / "home/.agentctx")
+A.HOME = tmp / "home"
+
 
 print("ok")

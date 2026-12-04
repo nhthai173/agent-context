@@ -2,12 +2,12 @@
 """A/B ghi memory: A = native (CLAUDE.md không có agentctx), B = agentctx remember.
 Sandbox hoàn toàn: repo copy, HOME giả cho lệnh remember, 25 repo giả để sync tốn công như thật.
 B0 = bản trước tối ưu (git ref, mặc định HEAD), B1 = working tree hiện tại. Chỉ tốn token (haiku low mặc định; đổi bằng BENCH_MODEL/BENCH_EFFORT), không đụng repo/HOME thật.
-Usage: uv run bench_remember.py [reps=2] [arms=A,B0,B1] [base_ref=HEAD]   (cần `claude` đã đăng nhập, và ~/.claude/CLAUDE.md để lấy ngữ cảnh thật)"""
+Usage: uv run tools/bench_remember.py [reps=2] [arms=A,B0,B1] [base_ref=HEAD]   (cần `claude` đã đăng nhập, và ~/.claude/CLAUDE.md để lấy ngữ cảnh thật)"""
 import json, os, re, shutil, statistics as st, subprocess, sys, tempfile
 from pathlib import Path
 
 S = Path(tempfile.mkdtemp(prefix="bench_remember_"))
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent  # repo root
 SRCS = {"B0": S / "src0", "B1": HERE, "A": HERE}
 ARMS = sys.argv[2].split(",") if len(sys.argv) > 2 else ["A", "B0", "B1"]
 if "B0" in ARMS:
