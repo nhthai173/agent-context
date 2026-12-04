@@ -1,11 +1,16 @@
-# Chuyển sang cấu trúc có trục môi trường (máy, mạng)
+# Hướng dẫn chuyển phiên bản
+
+Mỗi mục là một lần chuyển. Xem `agentctx --version` để biết bạn đang ở phiên bản nào, [CHANGELOG.md](CHANGELOG.md) để biết thay đổi.
+
+<a id="v0.2"></a>
+## 0.1 → 0.2: trục môi trường, một nguồn cho mỗi project, schema
 
 Thay đổi này có hai nhóm người đọc. Xem mục của bạn.
 
 - [Bạn dùng `agentctx` với repo dữ liệu riêng](#bạn-dùng-agentctx-với-repo-dữ-liệu-riêng): cần làm vài bước sau khi cập nhật công cụ.
 - [Bạn chỉ làm việc trong repo project](#bạn-chỉ-làm-việc-trong-repo-project): không phải làm gì, chỉ cần biết diff mới trong `AGENTS.md` là gì.
 
-## Có gì mới
+### Có gì mới
 
 1. **Mục "Máy hiện tại"** ở đầu block user-level (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`): tên máy, hệ điều hành, mạng khai trong profile, và quy tắc "IP và đường dẫn trong memory thuộc về một máy hoặc mạng có tên, kiểm tra `hostname`, `ipconfig`/`ip route` trước khi dùng".
 2. **Layer máy** `layers/users/<user>/machines/<machine>/{instructions,skills,memories}`: chỉ nạp vào file user-level của đúng máy đó, không bao giờ vào file project. Dành cho thứ chỉ đúng với một máy (đường dẫn, công cụ cài trên máy, instance đang chạy).
@@ -13,7 +18,7 @@ Thay đổi này có hai nhóm người đọc. Xem mục của bạn.
 4. File project (`AGENTS.md`) có thêm mục **"Môi trường"** với cùng quy tắc kiểm tra. Mục này không chứa dữ kiện của máy nào.
 5. **Một nguồn cho mỗi project**: block trong file sinh ra ghi `format`, `source` và `hash`; mỗi memory trong `.agentctx/memories/` mang `origin`. `sync` từ chối ghi đè block của nguồn khác (`sync --takeover` khi đổi người duy trì), không còn xoá memory của người khác, và `DRIFT` tự kiểm theo hash nên hai máy của cùng một người không báo nhầm. Chi tiết: README mục "Mục đích và mô hình chia sẻ".
 
-## Bạn dùng `agentctx` với repo dữ liệu riêng
+### Bạn dùng `agentctx` với repo dữ liệu riêng
 
 Lint chạy trên repo dữ liệu của bạn. Memory cũ có "this Mac" hay đường dẫn `/Users/...` ở layer dùng chung (global, team, `users/<u>/projects/`) sẽ khiến `sync` dừng, nên bạn cần sửa trước hoặc dùng công tắc chuyển tiếp bên dưới.
 
@@ -29,13 +34,13 @@ Lint chạy trên repo dữ liệu của bạn. Memory cũ có "this Mac" hay đ
 6. `uv run agentctx.py sync`. Lần đầu sync cũng ghi `source` (id ngẫu nhiên của nguồn) vào `agentctx.toml`. **Commit `agentctx.toml`** vào repo dữ liệu để các máy khác của bạn dùng cùng nguồn.
 7. Commit các file sinh ra trong repo project như mọi lần. Lần này diff lớn hơn thường lệ, một lần duy nhất: dòng đầu của block đổi (thêm `format`, `source`, `hash`) và mỗi file trong `.agentctx/memories/` có thêm dòng `origin:`.
 
-### Nhiều người cùng sync một project
+#### Nhiều người cùng sync một project
 
 Trước đây người sync sau ghi đè người sync trước mà không báo. Giờ người thứ hai bị từ chối (`OWNER`). Hãy thống nhất ai là người duy trì mỗi project. Những người khác không cần sync vào repo project; họ gửi memory bằng PR vào `.agentctx/memories/<layer>/`, người duy trì chạy `agentctx import <đường dẫn project>` rồi `review approve`.
 
 Nếu trước đây hai người đã cùng sync vào một project, hai bên cần chọn một người duy trì; người còn lại chạy `agentctx import` để giữ lại memory của mình trước khi người kia `sync --takeover`.
 
-### Bảng quy đổi
+#### Bảng quy đổi
 
 | Lint báo | Làm gì |
 | --- | --- |
@@ -46,7 +51,7 @@ Nếu trước đây hai người đã cùng sync vào một project, hai bên c
 
 Đường dẫn `/home/<user>` của server từ xa không bị tính.
 
-### Chưa kịp sửa: công tắc chuyển tiếp
+#### Chưa kịp sửa: công tắc chuyển tiếp
 
 Thêm vào profile:
 
@@ -56,11 +61,11 @@ strict_env = false
 
 Lỗi `ERROR` ở trên thành `WARN`, `sync` không dừng. Dùng tạm trong lúc sửa dần, rồi bỏ dòng này đi. Công tắc chỉ áp cho nhóm lỗi máy/đường dẫn này, không tắt kiểm tra secret hay frontmatter.
 
-### Ghi memory mới
+#### Ghi memory mới
 
 `propose` và `remember` đổi `this Mac` thành tên máy trong profile. Nếu nội dung có đường dẫn riêng của máy mà `--to` là layer dùng chung, lệnh dừng và gợi ý `--to users/<user>/machines/<machine>`. `harvest` làm tương tự và đề xuất layer máy khi memory nói về chính máy đó.
 
-## Bạn chỉ làm việc trong repo project
+### Bạn chỉ làm việc trong repo project
 
 Không cần cài hay làm gì. Lần sync tới của người đang duy trì repo sẽ tạo diff trong:
 

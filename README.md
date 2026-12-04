@@ -37,7 +37,7 @@ Vẫn **không** có gộp nội dung: hai nguồn cùng ghi một memory thì g
 | --- | --- | --- | --- |
 | **Schema** | `agentctx.toml` trong repo dữ liệu (`schema = N`) | Cấu trúc repo dữ liệu: layer, field frontmatter (`network`, `review_by`, `origin`...), `project.toml` | Khi cách tổ chức repo dữ liệu đổi |
 | **Format** | Dòng đầu của block sinh ra (`format=N`) | Hình dạng file sinh ra trong repo project (block, `.agentctx/memories`) | Khi file sinh ra đổi hình dạng |
-| **Phiên bản tool** | Chưa có (dự kiến `VERSION` trong `agentctx.py`) | Mã `agentctx.py` đang chạy | Mỗi lần phát hành |
+| **Phiên bản tool** | `VERSION` trong `agentctx.py`, tag `vX.Y.Z` | Mã `agentctx.py` đang chạy (`agentctx --version`) | Mỗi lần phát hành; trước 1.0, tăng minor là có thay đổi gây gián đoạn |
 
 Schema hiện tại là **2** (schema 1: repo dữ liệu chưa có `agentctx.toml`; schema 2 thêm layer máy, `network:`, `origin`). Quy tắc:
 
@@ -45,6 +45,15 @@ Schema hiện tại là **2** (schema 1: repo dữ liệu chưa có `agentctx.to
 - Schema **cũ hơn**: `sync`, `lint`, `status` cảnh báo; chạy `agentctx migrate` để nâng (có `--dry-run`). Migrate không sửa nội dung có sẵn của bạn: nó chạy từng bước từ schema hiện tại lên schema của tool rồi ghi `schema` mới vào `agentctx.toml`. `lint` cho biết chỗ nên chỉnh.
 - Repo dữ liệu mới, chưa có thư mục `layers/`, bắt đầu ở schema hiện tại. Repo đã có `layers/` mà chưa có `agentctx.toml` được coi là schema 1.
 - Một file sinh ra có `format` cao hơn tool hiểu thì không bị ghi đè (`FORMAT`).
+
+### Biết khi có bản mới
+
+`sync` và `status` in một dòng khi repo công cụ có tag mới hơn, ví dụ `agentctx 0.3.0 có bản mới (đang dùng 0.2.0, có BREAKING): xem agentctx changelog`. Chi tiết:
+
+- Tối đa một lần một ngày (kết quả lưu trong `~/.agentctx/state.json`), bằng `git ls-remote --tags` với giới hạn 3 giây; offline thì im lặng. Tắt bằng `update_check = false` trong profile hoặc biến môi trường `AGENTCTX_NO_UPDATE_CHECK=1`.
+- `agentctx changelog [--since V]` hiện các mục CHANGELOG mới hơn, dòng `BREAKING:` đứng đầu.
+- Không có gì tự cập nhật: không tự pull, không tự chạy mã mới, không tự sync. Cập nhật đổi cả mã lẫn `layers/global` (nội dung đi thẳng vào prompt của agent), nên bạn duyệt `git log` và `git diff -- layers/global` trước khi `git pull --ff-only`, rồi `sync --dry-run`.
+- Agent đọc được dòng thông báo trong output và báo lại cho bạn nhờ `layers/global/instructions/agentctx-updates.md`; agent không tự kiểm tra và không tự cập nhật.
 
 ## Hai repo: công cụ (repo này) và dữ liệu của bạn
 
@@ -75,6 +84,7 @@ uv run ~/code/agent-context/agentctx.py sync
    teams = ["acme"]          # skill của team này được cài ở user-level
    scan = ["~/Desktop"]          # tìm checkout của project đã đăng ký (sâu 2 cấp)
    write_user_level = true       # false = sync chỉ đọc, không ghi ~/.claude/CLAUDE.md hay ~/.codex/AGENTS.md
+   # update_check = false       # tắt thông báo bản mới
    machine = "me-laptop"         # tên máy này (mặc định: hostname); chọn layer users/<user>/machines/<machine>/
    networks = ["home", "acme-office"]   # mạng máy này hay ở, chỉ hiện trong mục "Máy hiện tại"
    # strict_env = false           # tạm thời: lỗi máy/đường dẫn của lint chỉ cảnh báo (xem MIGRATION.md)
@@ -96,6 +106,7 @@ uv run ~/code/agent-context/agentctx.py sync
 | `harvest` | Copy memory native của Claude (`~/.claude/projects/*/memory/*.md`) chưa có trong repo vào `inbox/` |
 | `review` | Liệt kê inbox kèm scope gợi ý (`⚠ scope?` khi lệch với `proposed_layer`) |
 | `review approve <slug>... [--to L]` / `review reject <slug>...` (hoặc `--all`) | Duyệt (chuyển sang `layers/<L>/memories/`, `--all` theo `proposed_layer`) hoặc xoá; slug bị reject ghi vào `inbox/.rejected` để `harvest` không kéo lại |
+| `changelog [--since V]` | Các mục CHANGELOG mới hơn phiên bản đang chạy (đọc từ tag mới nhất), `BREAKING:` đứng đầu |
 | `migrate [--dry-run]` | Nâng repo dữ liệu lên schema hiện tại của tool |
 | `import [path]` | Kéo memory không có `origin` trong `.agentctx/memories/` của một repo project (đồng nghiệp thêm tay) vào `inbox/` |
 | `import-claudeai [--to L]` | Copy skill `custom` từ `~/.claude/skills/synced/` vào repo (mặc định `users/<user>`) |
