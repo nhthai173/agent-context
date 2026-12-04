@@ -1,6 +1,12 @@
 # agent-context: làm việc trong repo này
 
-Cách dùng: [README.md](README.md).
+Cách dùng: [README.md](README.md). Mô hình chia sẻ (đọc mục "Mục đích và mô hình chia sẻ" trước khi suy đoán):
+
+- Repo này (công khai) là công cụ + `layers/global`. Memories, layer user/team và đăng ký project nằm ở **repo dữ liệu riêng của từng người**, không dùng chung giữa các người.
+- Đồng nghiệp nhận nội dung team qua file sinh ra **commit trong repo project** (`AGENTS.md`, `.agentctx/memories/`), không qua repo dữ liệu và không cần cài `agentctx`.
+- Block và `.agentctx/memories/` trong repo project bị ghi đè toàn bộ bởi người sync cuối. Memories của nhiều người không tự gộp; đừng giả định hai repo dữ liệu khác nhau cùng sync vào một project an toàn.
+- Layer máy (`users/<u>/machines/<m>`) và layer user không bao giờ vào repo project.
+- Chưa chắc người dùng dùng mô hình nào (repo dữ liệu chung hay riêng, ai là người duy trì): hỏi, đừng đoán.
 
 ## Dùng CLI, đừng viết shell ad-hoc
 

@@ -2,6 +2,33 @@
 
 Kho instructions / skills / memories dùng chung cho Claude Code và Codex. Script `agentctx.py` (chỉ dùng stdlib, chạy bằng `uv run`) render nội dung đó ra định dạng riêng của từng agent.
 
+## Mục đích và mô hình chia sẻ
+
+**Mục đích**: viết tri thức cho agent (quy tắc làm việc, skill, memory) một lần, ở một nơi, để Claude Code và Codex trên mọi máy, và agent chạy trên cloud, đều có cùng context. `agentctx` chỉ render nội dung đó ra định dạng riêng của từng agent; nó không phải dịch vụ chạy nền và không có máy chủ.
+
+**Cái gì của ai**
+
+| | Repo công cụ (`agent-context`, công khai) | Repo dữ liệu (của riêng mỗi người, nên để private) |
+| --- | --- | --- |
+| Chứa | `agentctx.py`, `layers/global` (instructions và skill dùng chung) | `layers/users/<tôi>`, `layers/teams/<team>`, đăng ký project, `inbox/`, memories |
+| Ai thấy | Mọi người | Chỉ chủ repo |
+| Nơi `agentctx` ghi memory | Không bao giờ | Có, đây là nơi duy nhất |
+
+**Nội dung đi tới đâu**
+
+- **Máy của bạn**: block trong `~/.claude/CLAUDE.md` (và `~/.codex/AGENTS.md`) gồm global + user + layer máy; skill vào `~/.claude/skills`, `~/.agents/skills`.
+- **Repo project**: `AGENTS.md` (block sinh ra), `CLAUDE.md` (`@AGENTS.md`), `.agentctx/memories/`, `.claude/skills`. Chỉ layer team (owner của project) và layer project đi vào đây. Layer global, user và máy thì không. Các file này **được commit**.
+- **Đồng nghiệp** nhận nội dung team qua repo project bằng git, không cần cài `agentctx`. Người cài `agentctx` thì thêm được global và layer của chính họ.
+
+**Giả định quan trọng: mỗi project có một nguồn sự thật.** Block trong `AGENTS.md` và thư mục `.agentctx/memories/` là file sinh ra từ repo dữ liệu của *người chạy sync*, và bị ghi đè toàn bộ ở mỗi lần sync. Hệ quả:
+
+- Memories của nhiều người **không tự gộp**. Hai người có repo dữ liệu khác nhau cùng sync vào một repo project thì người sync sau xoá phần của người trước khỏi `AGENTS.md` và `.agentctx/memories/`. Người trước, ở lần sync kế, gặp `DRIFT` vì block đã bị người khác ghi lại (`sync` so với lần ghi cuối của chính máy mình). Đã kiểm chứng bằng mô phỏng hai người, ngày 2026-12-04.
+- Khuyến nghị: mỗi project (hoặc team) có **một người duy trì** chạy sync vào repo project. Người khác muốn thêm memory cho team thì gửi cho người duy trì (PR hoặc yêu cầu) để họ thêm vào repo dữ liệu của họ, không tự sync vào repo project.
+- `shared` trong profile chỉ cho thêm instructions và skill chỉ đọc. Memories không dùng chung qua `shared`, nên chưa có cách để nhiều người cùng ghi memory team vào một kho chung.
+- Những người cùng sync vào một repo project nên dùng cùng phiên bản `agentctx`. Phiên bản khác nhau render block khác nhau, nên mỗi lần ai đó sync lại sẽ tạo diff và `DRIFT` qua lại.
+
+**Giới hạn đã biết**: khi `sync` gặp `DRIFT` ở file project, thư mục `.agentctx/memories/` vẫn bị ghi lại trước khi block bị từ chối cập nhật, nên hai thứ có thể lệch nhau cho tới khi chạy `sync --force`.
+
 ## Hai repo: công cụ (repo này) và dữ liệu của bạn
 
 Repo này chỉ chứa công cụ và `layers/global` (skill + instructions dùng chung). **Memories, instructions cá nhân và project của bạn nằm ở một repo riêng** (nên để private). Đừng bỏ qua bước này: nếu không khai `repo` trong profile, `agentctx` mặc định ghi memory vào chính bản clone này, tức vào repo public.
