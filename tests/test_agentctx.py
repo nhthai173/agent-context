@@ -445,6 +445,7 @@ t1.write_text("---\nname: t1\ndescription: from mate\ntype: project\n---\nmate f
 rc, out = run(alice, "sync"); assert rc == 0 and t1.exists()
 line = next(l for l in agp.read_text(encoding="utf-8").splitlines() if "[t1](" in l)
 assert "[nguồn khác]" in line, "origin-less memory stays visible to agents"
+rc, out = run(alice, "status"); assert f"stale   {agp}" not in out, "status counts foreign memories like sync (no false stale)"
 rc, out = run(alice, "import", str(pj)); assert rc == 0 and "t1" in out, out
 inbox = (alice["repo"] / "inbox/t1.md").read_text(encoding="utf-8")
 assert "proposed_layer: teams/acme/projects/app" in inbox and "b1" not in out, "only origin-less files are imported"

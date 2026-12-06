@@ -906,7 +906,8 @@ def cmd_status(a):
     src = source_id(prof)
     files = [(ADAPTERS[g]["instr"](), user_block(repo, prof["layers"], g, rendered, prof), False) for g in prof["agents"]]
     files += [(root / "AGENTS.md", render_block(repo, project_layers(pr), "codex", PROJ_MEM,
-                                                "## Môi trường\n\n- " + ENV_RULE), True)
+                                                "## Môi trường\n\n- " + ENV_RULE,  # extras như sync: memory nguồn khác vẫn nằm trong index
+                                                sync_project_memories(repo, project_layers(pr), root, src, False, True, lambda *_: None)), True)
               for pr, root in checkouts(prof)
               if has_content(repo, project_layers(pr)) or has_block(root / "AGENTS.md")]
     for path, want, guard in files:
