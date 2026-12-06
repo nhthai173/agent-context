@@ -2,6 +2,10 @@
 
 Mỗi phiên bản một mục `## X.Y.Z — ngày`. Trước 1.0, tăng minor nghĩa là có thay đổi gây gián đoạn. Dòng `BREAKING:` luôn trỏ tới hướng dẫn trong [MIGRATION.md](docs/MIGRATION.md). Xem phiên bản đang chạy bằng `agentctx --version`, xem thay đổi mới bằng `agentctx changelog`.
 
+## 0.2.2 — 2026-12-06
+
+- Sửa: `status` không còn báo `stale` nhầm ở repo project có memory của nguồn khác (dựng bản mong muốn giống `sync`).
+
 ## 0.2.1 — 2026-12-04
 
 - Thêm `agentctx init`: thiết lập máy mới bằng flag (không hỏi): ghi profile, tạo hoặc clone repo dữ liệu (`--create`, `--gh-create` luôn private), tạo layer máy, cài shim `agentctx` vào `~/.local/bin`, chạy sync. Không commit thay bạn.
