@@ -133,7 +133,7 @@ Một layer có thể mang hook của Claude Code dưới dạng `hooks/*.json` 
 
 Mặc định tắt vì hook chạy lệnh tự động. Chỉ bật cho những repo bạn tin. File `precompact-propose-memory.json` đi kèm nhắc agent chạy `remember` trước khi context bị nén.
 
-Với Codex local, bật riêng `codex_hooks = true` trong profile (hoặc `init --codex-hooks` trên máy mới). Xem trước bằng `agentctx sync --agent codex --dry-run`, sau đó sync và dùng `/hooks` trong Codex để duyệt và trust hook. Lời nhắc được merge vào `$CODEX_HOME/hooks.json` (mặc định `~/.codex/hooks.json`). Hook khác được giữ nguyên và file cũ được backup một lần. Đặt `codex_hooks = false` rồi sync để gỡ đúng mục do agentctx thêm. Profile có `hooks = true` không tự bật hook Codex khi nâng cấp.
+Với Codex local, bật riêng `codex_hooks = true` trong profile (hoặc `init --codex-hooks` trên máy mới). Xem trước bằng `agentctx sync --agent codex --dry-run`, sau đó sync và dùng `/hooks` trong Codex để duyệt và trust hook. Lời nhắc được merge vào `$CODEX_HOME/hooks.json` (mặc định `~/.codex/hooks.json`). Hook khác được giữ nguyên và file cũ được backup một lần. Nếu `hooks.json` là symlink, sync báo lỗi và giữ nguyên cả link lẫn file đích. Đặt `codex_hooks = false` rồi sync để gỡ đúng mục do agentctx thêm. Profile có `hooks = true` không tự bật hook Codex khi nâng cấp.
 
 Hook Codex chạy ở `SessionStart` lúc mở, nối lại hoặc sau khi compact. Khác với `PreCompact` của Claude, lời nhắc được đưa vào lượt gọi model tiếp theo; hook không tự chạy `remember`, ghi memory hay commit. Chỉ áp dụng cho phiên local, không áp dụng cho tác vụ do cloud điều phối.
 

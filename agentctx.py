@@ -816,10 +816,15 @@ def codex_reminder_entry():
 def sync_codex_hook(path, enabled, state, dry, log):
     """Manage only the exact hook group we installed, by absolute config path."""
     records = state.get("codex_hook_entries", {})
-    key = path.resolve().as_posix()
+    # Canonicalize the parent (CODEX_HOME may be a symlink), but never replace
+    # a symlink at hooks.json itself: atomic replace would unlink it.
+    key = (path.parent.resolve() / path.name).as_posix()
     previous = records.get(key)
     if not enabled and not previous:
         return True
+    if path.is_symlink():
+        log(f"ERROR  {path}: hooks.json là symlink; giữ nguyên")
+        return False
     try:
         cfg = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         if not isinstance(cfg, dict) or not isinstance(cfg.get("hooks", {}), dict):
@@ -1078,14 +1083,18 @@ def validate_memory_layer(prof, layer):
     owners = {p["owner"] for p in registered if p["owner"].startswith("teams/")}
     active = set(prof["layers"]) | owners | {f"teams/{t}" for t in prof["teams"]}
     active |= {p["layer"] for p in registered}
-    if layer not in active:
+    if not isinstance(layer, str) or layer not in active:
         sys.exit(f"layer memory không hợp lệ: {layer!r}. Dùng global, users/{prof['user']}, "
                  f"{prof['machine_layer']}, team trong profile hoặc project đã đăng ký "
                  "(xem agentctx project list --registered). Chưa ghi memory.")
     root = prof["repo"] / "layers"
     dest = root / layer / "memories"
-    if not dest.resolve().is_relative_to(root.resolve()) or not root.resolve().is_relative_to(prof["repo"]):
-        sys.exit(f"layer memory nằm ngoài repo dữ liệu: {layer!r}. Chưa ghi memory.")
+    try:
+        resolved = dest.resolve()
+    except (OSError, RuntimeError):
+        resolved = None
+    if resolved != dest:  # a link must not silently route memory to another layer
+        sys.exit(f"đường dẫn layer memory không hợp lệ hoặc có symlink: {layer!r}. Chưa ghi memory.")
 
 
 def propose(a, prof):
@@ -1335,7 +1344,7 @@ def cmd_review(a):
     prof = load_profile()
     repo = prof["repo"]
     if a.action in ("approve", "reject"):
-        slugs = [f.stem for f in sorted(repo.glob("inbox/*.md"))] if a.all else a.slugs
+        slugs = [f.stem for f in sorted(repo.glob("inbox/*.md"))] if a.all else list(dict.fromkeys(a.slugs))
         if not slugs:
             sys.exit("thiếu slug (hoặc --all)")
         missing = [s for s in slugs if not (repo / "inbox" / f"{s}.md").exists()]

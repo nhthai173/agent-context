@@ -380,8 +380,32 @@ except SystemExit as e:
     assert "layer memory không hợp lệ" in str(e)
 assert all((repo / "inbox" / f"{name}.md").exists() for name in ("first-valid", "last-invalid"))
 assert not (repo / "layers/users/me/memories/first-valid.md").exists()
-for name in ("first-valid", "last-invalid"):
-    (repo / "inbox" / f"{name}.md").unlink()
+malformed = repo / "inbox/last-invalid.md"
+malformed.write_text(malformed.read_text().replace("users/typo", "[global]"))
+try:
+    A.main(["review", "approve", "first-valid", "last-invalid"])
+    raise AssertionError("review accepted a list as a layer")
+except SystemExit as e:
+    assert "layer memory không hợp lệ" in str(e)
+assert malformed.exists() and (repo / "inbox/first-valid.md").exists()
+assert A.main(["review", "approve", "first-valid", "first-valid"]) == 0
+assert (repo / "layers/users/me/memories/first-valid.md").exists()
+(repo / "layers/users/me/memories/first-valid.md").unlink()
+malformed.unlink()
+
+if os.name != "nt":
+    layer = "teams/review-edge"
+    w(f"layers/{layer}/projects/fixture/project.toml", "# fixture registry entry\n")
+    alias = repo / "layers" / layer / "memories"
+    alias.symlink_to(repo / "layers/global/memories", target_is_directory=True)
+    try:
+        A.main(["remember", "Fixture for aliased memory", "--type", "user", "--reason", "r", "--to", layer])
+        raise AssertionError("remember accepted an alias into a different layer")
+    except SystemExit as e:
+        assert "đường dẫn layer memory không hợp lệ" in str(e)
+    assert A.git(repo, "rev-parse", "HEAD") == head_before
+    assert not list((repo / "inbox").glob("*aliased-memory*"))
+    alias.unlink()
 
 # ---- one source per project: owner guard, stateless drift, origin stamping, import, skill provenance ----
 ws2 = tmp / "ws2"
@@ -665,6 +689,17 @@ assert json.loads(codex_path.read_text())["hooks"]["SessionStart"] == [mine, cus
 codex_path.write_text("{not JSON")
 pf.write_text(prev_profile + "\ncodex_hooks = true\n")
 assert A.main(["sync", "--agent", "codex"]) == 1 and codex_path.read_text() == "{not JSON"
+if os.name != "nt":
+    dotfiles_cfg = tmp / "dotfiles-hooks.json"
+    dotfiles_cfg.write_text(before)
+    codex_path.unlink()
+    codex_path.symlink_to(dotfiles_cfg)
+    for dry_flag in ([], ["--dry-run"]):
+        assert A.main(["sync", "--agent", "codex", *dry_flag]) == 1
+        assert codex_path.is_symlink() and dotfiles_cfg.read_text() == before
+    dotfiles_cfg.unlink()
+    assert A.main(["sync", "--agent", "codex"]) == 1
+    assert codex_path.is_symlink() and not dotfiles_cfg.exists()
 pf.write_text(prev_profile)
 
 print("ok")

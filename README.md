@@ -133,7 +133,7 @@ A layer can ship Claude Code hooks as `hooks/*.json` (user-level layers only: gl
 
 It is off by default because hooks run commands automatically. Turn it on only for repos you trust. The bundled `precompact-propose-memory.json` reminds the agent to run `remember` before its context is compacted.
 
-For local Codex, opt in separately with `codex_hooks = true` in the profile (or `init --codex-hooks` on a new machine). Preview with `agentctx sync --agent codex --dry-run`, then sync and review/trust the hook in Codex with `/hooks`. It merges the reminder into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), preserves other hooks, and backs up an existing file once. Set `codex_hooks = false` and sync to remove only the entry agentctx added. Existing `hooks = true` profiles do not silently opt in.
+For local Codex, opt in separately with `codex_hooks = true` in the profile (or `init --codex-hooks` on a new machine). Preview with `agentctx sync --agent codex --dry-run`, then sync and review/trust the hook in Codex with `/hooks`. It merges the reminder into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), preserves other hooks, and backs up an existing file once. If `hooks.json` is a symlink, sync reports it and leaves the file and link unchanged. Set `codex_hooks = false` and sync to remove only the entry agentctx added. Existing `hooks = true` profiles do not silently opt in.
 
 The Codex reminder runs on `SessionStart` at startup, resume, and after compaction. Unlike Claude's `PreCompact`, it adds an instruction to the next Codex model request and does not run `remember`, write memory, or commit on its own. It is for local sessions, not cloud-orchestrated tasks.
 
