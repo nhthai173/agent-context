@@ -1,0 +1,32 @@
+name: Windows Codex integration
+on:
+  push:
+    branches:
+      - main
+      - 'fix/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  codex-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the tested commit
+        shell: pwsh
+        run: |
+          git init .
+          git remote add origin "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin $env:GITHUB_SHA
+          git checkout --detach FETCH_HEAD
+      - name: Verify memory layers and Codex hooks
+        shell: pwsh
+        run: |
+          $codex = Join-Path $env:RUNNER_TEMP 'codex.exe'
+          Invoke-WebRequest 'https://github.com/openai/codex/releases/download/rust-v0.167.0/codex-x86_64-pc-windows-msvc.exe' -OutFile $codex
+          if ((Get-FileHash $codex -Algorithm SHA256).Hash -ne 'edfdd48f8b458af0906e507b4cb05217b326c3d6e515e9f024e05e3b8d650f70') {
+            throw 'Codex release checksum mismatch'
+          }
+          python tests/test_codex_integration.py $codex

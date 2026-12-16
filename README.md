@@ -82,11 +82,13 @@ Then commit the files `sync` wrote inside the project repo. A project is recogni
 
 Agents can save things they learn: `agentctx remember --to <layer> --type <user|feedback|project|reference> --reason "<why>" "<fact>"` writes a memory, commits it to the data repo and syncs, without asking. Use `propose` to put it in `inbox/` for review instead.
 
+`remember` and `propose` require an explicit `--to` for new memories; the current project is not guessed. An existing `--name` keeps its layer unless you pass `--to`. The destination must be global, the current user/machine, a team in the profile or project registry, or a registered project. Invalid destinations are rejected before any memory is written or committed. Project memories appear in a checkout only when that registered project is found during sync.
+
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `init` | Set up a new machine: profile, machine layer, shim, sync. Flags: `--repo`, `--create`, `--gh-create`, `--user`, `--machine`, `--network`, `--team`, `--agents`, `--hooks`, `--no-shim`, `--force`, `--dry-run` |
+| `init` | Set up a new machine: profile, machine layer, shim, sync. Flags: `--repo`, `--create`, `--gh-create`, `--user`, `--machine`, `--network`, `--team`, `--agents`, `--hooks`, `--codex-hooks`, `--no-shim`, `--force`, `--dry-run` |
 | `sync [--dry-run] [--agent X] [--force] [--takeover]` | Render layers into agent files, skills and project files. Stops on lint errors. Skips a project whose block was edited by hand (`--force`), written by another source (`--takeover`) or has a newer format |
 | `status` | Which generated blocks drifted, how many memories wait in the inbox |
 | `lint` | Check frontmatter, secrets, duplicate memories, overdue `review_by`, and content tied to one machine or network |
@@ -117,6 +119,7 @@ machine = "my-pc"                          # selects layers/users/<user>/machine
 networks = ["home", "office"]              # networks this machine is usually on; shown in the generated header only
 scan = ["~/work"]                          # where to look for checkouts of registered projects (two levels deep)
 hooks = false                              # true: sync merges layer hooks into ~/.claude/settings.json
+codex_hooks = false                        # true: enable the separate Codex memory reminder
 write_user_level = true                    # false: sync never touches ~/.claude or ~/.codex
 # update_check = false                     # silence the "new version" notice
 # strict_env = false                       # temporarily downgrade machine/path lint errors to warnings
@@ -129,6 +132,10 @@ Secrets never go in the data repo. Keep them in the OS keyring (`uvx keyring set
 A layer can ship Claude Code hooks as `hooks/*.json` (user-level layers only: global, user, machine). With `hooks = true`, `sync` merges them into `~/.claude/settings.json`: it adds handlers that are not there yet, keeps your own hooks, saves a backup as `settings.json.agentctx.bak`, refuses to touch a file that is not valid JSON, and removes only the handlers it added when a layer drops them.
 
 It is off by default because hooks run commands automatically. Turn it on only for repos you trust. The bundled `precompact-propose-memory.json` reminds the agent to run `remember` before its context is compacted.
+
+For local Codex, opt in separately with `codex_hooks = true` in the profile (or `init --codex-hooks` on a new machine). Preview with `agentctx sync --agent codex --dry-run`, then sync and review/trust the hook in Codex with `/hooks`. It merges the reminder into `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`), preserves other hooks, and backs up an existing file once. If `hooks.json` is a symlink, sync reports it and leaves the file and link unchanged. Set `codex_hooks = false` and sync to remove only the entry agentctx added. Existing `hooks = true` profiles do not silently opt in.
+
+The Codex reminder runs on `SessionStart` at startup, resume, and after compaction. Unlike Claude's `PreCompact`, it adds an instruction to the next Codex model request and does not run `remember`, write memory, or commit on its own. It is for local sessions, not cloud-orchestrated tasks.
 
 ## Concepts
 
