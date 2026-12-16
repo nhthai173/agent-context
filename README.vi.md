@@ -82,11 +82,13 @@ Rồi commit các file `sync` đã ghi trong repo project. Project được nh�
 
 Agent tự lưu được điều học được: `agentctx remember --to <layer> --type <user|feedback|project|reference> --reason "<lý do>" "<fact>"` ghi một memory, commit vào repo dữ liệu và sync, không hỏi lại. Dùng `propose` nếu muốn đưa vào `inbox/` để duyệt.
 
+Memory mới từ `remember` hoặc `propose` cần chỉ rõ `--to`; tool không tự đoán từ thư mục đang làm. Với `--name` đã tồn tại, bỏ `--to` thì giữ layer cũ. Đích hợp lệ là global, user/máy hiện tại, team trong profile hoặc có project đã đăng ký, hoặc một project đã đăng ký. Layer sai bị từ chối trước khi ghi hay commit. Memory project chỉ hiện trong checkout được tìm thấy khi sync.
+
 ## Lệnh
 
 | Lệnh | Việc |
 | --- | --- |
-| `init` | Thiết lập máy mới: profile, layer máy, shim, sync. Flag: `--repo`, `--create`, `--gh-create`, `--user`, `--machine`, `--network`, `--team`, `--agents`, `--hooks`, `--no-shim`, `--force`, `--dry-run` |
+| `init` | Thiết lập máy mới: profile, layer máy, shim, sync. Flag: `--repo`, `--create`, `--gh-create`, `--user`, `--machine`, `--network`, `--team`, `--agents`, `--hooks`, `--codex-hooks`, `--no-shim`, `--force`, `--dry-run` |
 | `sync [--dry-run] [--agent X] [--force] [--takeover]` | Render layer ra file agent, skill và file project. Dừng khi lint lỗi. Bỏ qua project có block bị sửa tay (`--force`), do nguồn khác ghi (`--takeover`) hoặc có format mới hơn |
 | `status` | Block sinh ra nào bị drift, inbox đang chờ bao nhiêu memory |
 | `lint` | Kiểm tra frontmatter, secret, memory trùng, `review_by` quá hạn, nội dung gắn với một máy hoặc mạng |
@@ -117,6 +119,7 @@ machine = "my-pc"                          # chọn layers/users/<user>/machines
 networks = ["home", "office"]              # các mạng máy này hay ở; chỉ hiện trong header sinh ra
 scan = ["~/work"]                          # nơi tìm checkout của project đã đăng ký (sâu 2 cấp)
 hooks = false                              # true: sync merge hook của layer vào ~/.claude/settings.json
+codex_hooks = false                        # true: bật hook nhắc memory riêng của Codex
 write_user_level = true                    # false: sync không bao giờ đụng ~/.claude hay ~/.codex
 # update_check = false                     # tắt thông báo bản mới
 # strict_env = false                       # tạm hạ lỗi lint máy/đường dẫn xuống cảnh báo
@@ -129,6 +132,10 @@ Secret không bao giờ nằm trong repo dữ liệu. Giữ chúng trong keyring
 Một layer có thể mang hook của Claude Code dưới dạng `hooks/*.json` (chỉ layer cấp người dùng: global, user, máy). Khi `hooks = true`, `sync` merge chúng vào `~/.claude/settings.json`: thêm handler chưa có, giữ hook của bạn, lưu bản backup `settings.json.agentctx.bak`, từ chối đụng vào file không phải JSON hợp lệ, và chỉ gỡ handler do nó thêm khi layer bỏ hook.
 
 Mặc định tắt vì hook chạy lệnh tự động. Chỉ bật cho những repo bạn tin. File `precompact-propose-memory.json` đi kèm nhắc agent chạy `remember` trước khi context bị nén.
+
+Với Codex local, bật riêng `codex_hooks = true` trong profile (hoặc `init --codex-hooks` trên máy mới). Xem trước bằng `agentctx sync --agent codex --dry-run`, sau đó sync và dùng `/hooks` trong Codex để duyệt và trust hook. Lời nhắc được merge vào `$CODEX_HOME/hooks.json` (mặc định `~/.codex/hooks.json`). Hook khác được giữ nguyên và file cũ được backup một lần. Đặt `codex_hooks = false` rồi sync để gỡ đúng mục do agentctx thêm. Profile có `hooks = true` không tự bật hook Codex khi nâng cấp.
+
+Hook Codex chạy ở `SessionStart` lúc mở, nối lại hoặc sau khi compact. Khác với `PreCompact` của Claude, lời nhắc được đưa vào lượt gọi model tiếp theo; hook không tự chạy `remember`, ghi memory hay commit. Chỉ áp dụng cho phiên local, không áp dụng cho tác vụ do cloud điều phối.
 
 ## Khái niệm
 

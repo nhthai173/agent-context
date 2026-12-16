@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # ///
 """agentctx: sync instructions/skills/memories from layers into coding agents. Stdlib only."""
-import contextlib, getpass, io, argparse, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time, tomllib, unicodedata, uuid
+import contextlib, getpass, io, argparse, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, tempfile, time, tomllib, unicodedata, uuid
 from datetime import date
 from pathlib import Path
 
@@ -166,6 +166,7 @@ def load_profile():
     prof.setdefault("networks", [])  # tên các mạng máy này hay ở (home, office...), chỉ để hiện trong header
     ENV_STRICT[0] = prof.setdefault("strict_env", True)  # false = lỗi máy/đường dẫn của lint chỉ cảnh báo, sync không dừng
     prof.setdefault("hooks", False)  # true = sync merge layers/*/hooks/*.json vào ~/.claude/settings.json (chạy lệnh tự động: chỉ bật khi tin repo)
+    prof.setdefault("codex_hooks", False)  # riêng với hooks của Claude, không tự bật khi nâng cấp
     prof.setdefault("write_user_level", True)  # false = chỉ đọc, không ghi vào ~/.claude, ~/.codex
     # User-level files get only global + me; team instructions/memories go into the team's repos.
     # The machine layer comes last (narrowest wins) and only ever lands in user-level files, never in project files.
@@ -691,6 +692,8 @@ def cmd_sync(a):
         sync_skills(skills, ad["skills"](), agent, a.dry_run, log, src, getattr(a, "takeover", False))
         if ad.get("settings") and prof["hooks"] and prof["write_user_level"]:
             rc |= not sync_hooks(repo, layers, ad["settings"](), state, a.dry_run, log)
+        if agent == "codex" and prof["write_user_level"]:
+            rc |= not sync_codex_hook(codex_home() / "hooks.json", prof["codex_hooks"], state, a.dry_run, log)
         if "legacy_skills" in ad:  # migrate: drop our tagged copies from the old location (unmarked ones stay)
             sync_skills([], ad["legacy_skills"](), agent, a.dry_run, log, src, getattr(a, "takeover", False))
     # Project scope: owning team + project go into the (committed) project files, memories
@@ -789,6 +792,97 @@ def sync_hooks(repo, layers, path, state, dry, log):
     if not dry:
         state["hooks"] = now
     return True
+
+CODEX_MEMORY_REMINDER = (
+    "For a registered agent-context project, follow Remember via agent-context in AGENTS.md. "
+    "After compaction, check whether a durable, authorized fact still needs to be saved. "
+    "Use the narrowest validated layer and do not re-save facts already recorded. "
+    "If scope is unclear, ask; the hook by itself does not authorize writing."
+)
+
+
+def codex_reminder_entry():
+    # Codex PreCompact only surfaces systemMessage as a warning. A SessionStart
+    # hook with source=compact can inject additionalContext into the next request.
+    payload = json.dumps({"hookSpecificOutput": {
+        "hookEventName": "SessionStart", "additionalContext": CODEX_MEMORY_REMINDER,
+    }}, separators=(",", ":"))
+    return {"matcher": "startup|resume|compact", "hooks": [{
+        "type": "command", "command": f"printf '%s\\n' '{payload}'",
+        "commandWindows": f"Write-Output '{payload}'", "timeout": 5,
+    }]}
+
+
+def sync_codex_hook(path, enabled, state, dry, log):
+    """Manage only the exact hook group we installed, by absolute config path."""
+    records = state.get("codex_hook_entries", {})
+    key = path.resolve().as_posix()
+    previous = records.get(key)
+    if not enabled and not previous:
+        return True
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("hooks", {}), dict):
+            raise ValueError
+        hooks = cfg.get("hooks", {})
+        entries = hooks.get("SessionStart", [])
+        if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+            raise ValueError
+    except (OSError, ValueError):
+        log(f"ERROR  {path}: cấu hình hook Codex không hợp lệ; giữ nguyên")
+        return False
+    before = json.dumps(cfg, sort_keys=True)
+    want = codex_reminder_entry() if enabled else None
+    owned = None
+    if previous and previous in entries:
+        if previous == want:
+            owned = previous
+        else:
+            entries.remove(previous)
+    if want and want not in entries:
+        # If a user kept our command but adjusted its matcher/timeout, do not
+        # add a duplicate or claim ownership of their edited entry.
+        command = want["hooks"][0]["command"]
+        already_configured = any(
+            isinstance(entry.get("hooks"), list) and any(
+                isinstance(handler, dict) and handler.get("command") == command
+                for handler in entry["hooks"]
+            ) for entry in entries
+        )
+        if not already_configured:
+            entries.append(want)
+            owned = want
+    if entries:
+        hooks["SessionStart"] = entries
+    else:
+        hooks.pop("SessionStart", None)
+    if hooks:
+        cfg["hooks"] = hooks
+    elif before != json.dumps(cfg, sort_keys=True):
+        cfg.pop("hooks", None)
+    if json.dumps(cfg, sort_keys=True) != before:
+        log(f"write  {path} (hook nhắc memory Codex: {'bật' if enabled else 'gỡ'})")
+        if not dry:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            backup = path.with_name(path.name + ".agentctx.bak")
+            if path.exists() and not backup.exists():
+                shutil.copy2(path, backup)
+            fd, name = tempfile.mkstemp(dir=path.parent)
+            tmp = Path(name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
+                    out.write(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+    if not dry and (owned or previous):
+        state.setdefault("codex_hook_entries", {})
+        if owned:
+            state["codex_hook_entries"][key] = owned
+        else:
+            state["codex_hook_entries"].pop(key, None)
+    return True
+
 
 # ---------- lint ----------
 
@@ -979,12 +1073,28 @@ def cmd_propose(a):
     return 0
 
 
+def validate_memory_layer(prof, layer):
+    registered = projects(prof["repo"])
+    owners = {p["owner"] for p in registered if p["owner"].startswith("teams/")}
+    active = set(prof["layers"]) | owners | {f"teams/{t}" for t in prof["teams"]}
+    active |= {p["layer"] for p in registered}
+    if layer not in active:
+        sys.exit(f"layer memory không hợp lệ: {layer!r}. Dùng global, users/{prof['user']}, "
+                 f"{prof['machine_layer']}, team trong profile hoặc project đã đăng ký "
+                 "(xem agentctx project list --registered). Chưa ghi memory.")
+    root = prof["repo"] / "layers"
+    dest = root / layer / "memories"
+    if not dest.resolve().is_relative_to(root.resolve()) or not root.resolve().is_relative_to(prof["repo"]):
+        sys.exit(f"layer memory nằm ngoài repo dữ liệu: {layer!r}. Chưa ghi memory.")
+
+
 def propose(a, prof):
     repo = prof["repo"]
     old, old_layer = find_memory(repo, a.name) if a.name else (None, None)
     layer = a.to or old_layer
     if not layer:
         sys.exit("thiếu --to (chỉ được bỏ khi --name trỏ tới memory đã có)")
+    validate_memory_layer(prof, layer)
     a.text = localize(a.text, prof["machine"])
     bad = [m for s, m in env_issues(a.text, {}, env_zone(("layers", *layer.split("/")))) if s == "ERROR"]
     if bad:  # fail before commit: otherwise sync would stop on lint right after
@@ -1238,10 +1348,14 @@ def cmd_review(a):
                 (repo / "inbox" / f"{s}.md").unlink()
                 print(f"reject {s}")
             return 0
+        targets = []
         for s in slugs:
             layer = a.to or parse_md(repo / "inbox" / f"{s}.md")[0].get("proposed_layer")
             if not layer:
                 sys.exit(f"{s}: thiếu layer đích (--to hoặc proposed_layer)")
+            validate_memory_layer(prof, layer)
+            targets.append((s, layer))
+        for s, layer in targets:
             approve(repo, s, layer)
         return 0
     for f in sorted(repo.glob("inbox/*.md")):
@@ -1425,7 +1539,8 @@ def cmd_init(a):
         agents = a.agents.split(",")
     old = tomllib.loads(pp.read_text(encoding="utf-8")) if pp.exists() else {}  # --force keeps keys init does not own (scan, strict_env, write_user_level...)
     fields = dict(user=user, machine=machine, networks=a.network, repo=repo.as_posix(),
-                  shared=[REPO.as_posix()], agents=agents, teams=a.team, hooks=bool(a.hooks) or old.get("hooks", False))
+                  shared=[REPO.as_posix()], agents=agents, teams=a.team, hooks=bool(a.hooks) or old.get("hooks", False),
+                  codex_hooks=bool(getattr(a, "codex_hooks", False)) or old.get("codex_hooks", False))
     prof_text = "".join(f"{k} = {json.dumps(v)}\n" for k, v in {**{k: v for k, v in old.items() if k not in fields}, **fields}.items())
     mdir = repo / "layers/users" / user / "machines" / machine
     keep = not mdir.exists()  # .gitkeep only so git tracks a brand-new empty machine layer
@@ -1435,7 +1550,8 @@ def cmd_init(a):
     log(f"write  {pp}")
     if a.dry_run:
         install_shim(True, log)
-        log("sync   sẽ chạy sync; hooks " + ("được merge vào ~/.claude/settings.json" if a.hooks else "không đụng (thêm --hooks để bật)"))
+        enabled_hooks = [name for name, key in (("Claude", "hooks"), ("Codex", "codex_hooks")) if fields[key]]
+        log("sync   sẽ chạy sync; " + ("bật hook: " + ", ".join(enabled_hooks) if enabled_hooks else "không bật hook"))
         if a.gh_create:
             log(f"gh     gh repo create {a.gh_create} --private --source {repo} --push")
         return 0
@@ -1463,7 +1579,7 @@ def cmd_init(a):
         install_shim(False, log)
     rc = cmd_sync(argparse.Namespace(dry_run=False, agent=None, force=False, takeover=False))
     print(f"\nxong. Việc còn lại: commit + push repo dữ liệu ({repo}) để máy khác dùng chung; "
-          f"{'hook đã bật' if a.hooks else 'chạy lại init --force --hooks (hoặc đặt hooks = true trong profile) để bật hook PreCompact'}; "
+          "hook tuỳ chọn: hooks = true cho Claude, codex_hooks = true cho Codex; "
           "MCP chưa sync được (dùng `agentctx mcp list`).")
     return rc
 
@@ -1611,6 +1727,7 @@ def main(argv=None):
     ini.add_argument("--team", action="append", default=[])
     ini.add_argument("--agents", help="vd claude,codex (mặc định: cái nào có trong PATH)")
     ini.add_argument("--hooks", action="store_true", help="bật hooks = true: sync merge hook của layer vào ~/.claude/settings.json")
+    ini.add_argument("--codex-hooks", action="store_true", help="bật codex_hooks = true: cài hook nhắc memory cho Codex")
     ini.add_argument("--no-shim", action="store_true")
     ini.add_argument("--force", action="store_true", help="ghi đè profile.toml đã có")
     ini.add_argument("--dry-run", action="store_true")

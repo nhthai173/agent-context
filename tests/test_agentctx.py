@@ -356,11 +356,32 @@ A.main(["lint"])
 logf = tmp / "home/.agentctx/log.jsonl"
 row = json.loads(logf.read_text().splitlines()[-1])
 assert row["args"]["cmd"] == "lint" and row["rc"] in (0, 1) and "ms" in row and "cwd" in row, "lint is logged"
-try:
-    A.main(["remember", "SECRET-FACT-XYZ", "--type", "user", "--reason", "r", "--to", "nowhere/x"])
-except BaseException:
-    pass
+head_before = A.git(repo, "rev-parse", "HEAD")
+for layer in ("users/typo", "nowhere/x", "teams/typo", "teams/t/projects/typo", "users/me/machines/typo"):
+    for command in ("remember", "propose"):
+        try:
+            A.main([command, "SECRET-FACT-XYZ", "--type", "user", "--reason", "r", "--to", layer])
+            raise AssertionError(f"accepted invalid layer: {layer}")
+        except SystemExit as e:
+            assert "layer memory không hợp lệ" in str(e), e
+    assert not (repo / "layers" / layer).exists()
+assert A.git(repo, "rev-parse", "HEAD") == head_before and not (repo / ".remember.lock").exists()
+assert not list((repo / "inbox").glob("*secret-fact*"))
 assert "SECRET-FACT-XYZ" not in logf.read_text(), "fact text never logged, only its length"
+
+# Review preflights the whole batch: one stale/typo layer leaves every proposal in place.
+for name, target in (("first-valid", "users/me"), ("last-invalid", "users/typo")):
+    w(f"inbox/{name}.md", f"---\nname: {name}\ndescription: test\ntype: user\n"
+      f"proposed_layer: {target}\nscope_reason: test\n---\nfixture")
+try:
+    A.main(["review", "approve", "first-valid", "last-invalid"])
+    raise AssertionError("review accepted an unknown layer")
+except SystemExit as e:
+    assert "layer memory không hợp lệ" in str(e)
+assert all((repo / "inbox" / f"{name}.md").exists() for name in ("first-valid", "last-invalid"))
+assert not (repo / "layers/users/me/memories/first-valid.md").exists()
+for name in ("first-valid", "last-invalid"):
+    (repo / "inbox" / f"{name}.md").unlink()
 
 # ---- one source per project: owner guard, stateless drift, origin stamping, import, skill provenance ----
 ws2 = tmp / "ws2"
@@ -603,5 +624,47 @@ A.shutil.which = real_which
 os.environ["AGENTCTX_PROFILE"], os.environ["AGENTCTX_HOME"] = str(tmp / "profile.toml"), str(tmp / "home/.agentctx")
 A.HOME = tmp / "home"
 
+
+# Codex hook is separately opt-in, scoped to CODEX_HOME, and dry-run is read-only.
+codex_path = Path(os.environ["CODEX_HOME"]) / "hooks.json"
+pf = Path(os.environ["AGENTCTX_PROFILE"])
+prev_profile = pf.read_text()
+assert A.main(["sync", "--agent", "codex"]) == 0 and not codex_path.exists()
+pf.write_text(prev_profile + "\ncodex_hooks = true\n")
+codex_path.parent.mkdir(parents=True, exist_ok=True)
+mine = {"matcher": "startup", "hooks": [{"type": "command", "command": "echo mine"}]}
+before = json.dumps({"description": "my config", "hooks": {"SessionStart": [mine], "Stop": [mine]}})
+codex_path.write_text(before)
+assert A.main(["sync", "--agent", "codex", "--dry-run"]) == 0 and codex_path.read_text() == before
+assert A.main(["sync", "--agent", "codex"]) == 0
+after = codex_path.read_text()
+hook = A.codex_reminder_entry()
+cfg = json.loads(after)
+assert cfg["description"] == "my config" and cfg["hooks"]["Stop"] == [mine]
+assert cfg["hooks"]["SessionStart"] == [mine, hook]
+assert codex_path.with_name("hooks.json.agentctx.bak").read_text() == before
+assert A.main(["sync", "--agent", "codex"]) == 0 and codex_path.read_text() == after
+if os.name != "nt":
+    output = subprocess.check_output(["/bin/sh", "-c", hook["hooks"][0]["command"]], text=True)
+    assert json.loads(output)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert "compact" in hook["matcher"] and "does not authorize" in output
+pf.write_text(prev_profile)
+assert A.main(["sync", "--agent", "codex"]) == 0
+assert json.loads(codex_path.read_text())["hooks"]["SessionStart"] == [mine]
+codex_path.write_text(json.dumps({"hooks": {"SessionStart": [mine, hook]}}))
+pf.write_text(prev_profile + "\ncodex_hooks = true\n")
+assert A.main(["sync", "--agent", "codex"]) == 0  # existing identical hook is not claimed
+pf.write_text(prev_profile)
+assert A.main(["sync", "--agent", "codex"]) == 0
+assert json.loads(codex_path.read_text())["hooks"]["SessionStart"] == [mine, hook]
+customized = {**hook, "matcher": "compact"}
+codex_path.write_text(json.dumps({"hooks": {"SessionStart": [mine, customized]}}))
+pf.write_text(prev_profile + "\ncodex_hooks = true\n")
+assert A.main(["sync", "--agent", "codex"]) == 0
+assert json.loads(codex_path.read_text())["hooks"]["SessionStart"] == [mine, customized]
+codex_path.write_text("{not JSON")
+pf.write_text(prev_profile + "\ncodex_hooks = true\n")
+assert A.main(["sync", "--agent", "codex"]) == 1 and codex_path.read_text() == "{not JSON"
+pf.write_text(prev_profile)
 
 print("ok")
