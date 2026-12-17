@@ -2,6 +2,13 @@
 
 Mỗi phiên bản một mục `## X.Y.Z — ngày`. Trước 1.0, tăng minor nghĩa là có thay đổi gây gián đoạn. Dòng `BREAKING:` luôn trỏ tới hướng dẫn trong [MIGRATION.md](docs/MIGRATION.md). Xem phiên bản đang chạy bằng `agentctx --version`, xem thay đổi mới bằng `agentctx changelog`.
 
+## 0.2.3 — 2026-12-17
+
+- Thêm hook `SessionStart` tùy chọn cho Codex (`codex_hooks = true`). Hook nhắc về memory khi mở, nối lại hoặc sau khi compact; không tự ghi memory.
+- `remember`, `propose` và `review approve` từ chối layer không hợp lệ hoặc trỏ sang layer khác trước khi ghi memory.
+- Khi sync hook, giữ nguyên cấu hình hiện có và từ chối ghi đè `hooks.json` nếu là symlink.
+- Thêm kiểm thử Windows cho lệnh hook PowerShell, nhận diện hook của Codex và luồng `remember → commit → sync`.
+
 ## 0.2.2 — 2026-12-06
 
 - Sửa: `status` không còn báo `stale` nhầm ở repo project có memory của nguồn khác (dựng bản mong muốn giống `sync`).

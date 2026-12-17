@@ -14,7 +14,7 @@ BEGIN_NOTE = "(sinh bởi agentctx, github.com/nhthai173/agent-context; đừng 
 END = "<!-- agentctx:end -->"
 BLOCK_RE = re.compile(re.escape(BEGIN_TAG) + r"[^\n]*-->.*?" + re.escape(END), re.S)
 FORMAT = 1  # đổi khi hình dạng file sinh ra đổi; tool cũ không ghi đè block có format cao hơn
-VERSION = "0.2.2"  # semver; trước 1.0, tăng minor = có thay đổi gây gián đoạn. Mục đầu của CHANGELOG.md khớp số này
+VERSION = "0.2.3"  # semver; trước 1.0, tăng minor = có thay đổi gây gián đoạn. Mục đầu của CHANGELOG.md khớp số này
 UPDATE_TTL = 24 * 3600  # kiểm tra bản mới tối đa một lần một ngày
 CONFIG_FILE = "agentctx.toml"  # trong repo dữ liệu: schema + source (id ngẫu nhiên của nguồn); commit để mọi máy của bạn dùng chung
 SCHEMA = 2      # cấu trúc repo dữ liệu (layer, field frontmatter, project.toml); xem README "Phiên bản"
